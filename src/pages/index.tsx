@@ -1,5 +1,6 @@
 import {
   Suspense,
+  lazy,
   startTransition,
   useEffect,
   useLayoutEffect,
@@ -12,21 +13,22 @@ import {
   type WheelEvent,
 } from 'react';
 import { Link } from 'react-router-dom';
-import { Analytics } from '@vercel/analytics/react';
 import BackIcon from '@/components/BackIcon';
 import { NavActions } from '@/components/Header';
 import Layout from '@/components/Layout';
 import LocationStat from '@/components/LocationStat';
-import RunMap from '@/components/RunMap';
+import RouteHeatmapCanvas from '@/components/RunMap/RouteHeatmapCanvas';
 import RunMapButtons from '@/components/RunMap/RunMapButtons';
 import RunTable from '@/components/RunTable';
-import SVGStat, { type SvgSelectSource } from '@/components/SVGStat';
+import type { SvgSelectSource } from '@/components/SVGStat';
 import YearsStat from '@/components/YearsStat';
+
+const RunMap = lazy(() => import('@/components/RunMap'));
+const SVGStat = lazy(() => import('@/components/SVGStat'));
 import useActivities from '@/hooks/useActivities';
 import { useLanguage } from '@/hooks/useLanguage';
 import useLabels from '@/hooks/useLabels';
 import useSiteMetadata from '@/hooks/useSiteMetadata';
-import { useInterval } from '@/hooks/useInterval';
 import { TOTAL_FILTER_KEY } from '@/utils/const';
 import {
   Activity,
@@ -82,10 +84,7 @@ const Index = () => {
   const [visibleStatYear, setVisibleStatYear] = useState(latestActivityYear);
   const [runIndex, setRunIndex] = useState(-1);
   const [customTitle, setCustomTitle] = useState('');
-  // Animation states for replacing intervalIdRef
-  const [isAnimating, setIsAnimating] = useState(false);
-  const [currentAnimationIndex, setCurrentAnimationIndex] = useState(0);
-  const [animationRuns, setAnimationRuns] = useState<Activity[]>([]);
+  const [isMapReady, setIsMapReady] = useState(false);
   const [currentFilter, setCurrentFilter] = useState<{
     item: string;
     type: FilterType;
@@ -258,49 +257,14 @@ const Index = () => {
   const isTotal = year === TOTAL_FILTER_KEY;
   const showLocationStat = isTotal || (viewState.zoom ?? 0) <= 3;
 
-  // Add state for animated geoData to handle the animation effect
-  const [animatedGeoData, setAnimatedGeoData] = useState(geoData);
+  const [selectedGeoData, setSelectedGeoData] = useState<ReturnType<
+    typeof geoJsonForRuns
+  > | null>(null);
+  const displayedGeoData = selectedGeoData ?? geoData;
 
-  // Use useInterval for animation instead of intervalIdRef
-  useInterval(
-    () => {
-      if (!isAnimating || currentAnimationIndex >= animationRuns.length) {
-        setIsAnimating(false);
-        setAnimatedGeoData(geoData);
-        return;
-      }
-
-      const runsNum = animationRuns.length;
-      const sliceNum = runsNum >= 8 ? Math.ceil(runsNum / 8) : 1;
-      const nextIndex = Math.min(currentAnimationIndex + sliceNum, runsNum);
-      const tempRuns = animationRuns.slice(0, nextIndex);
-      setAnimatedGeoData(geoJsonForRuns(tempRuns));
-      setCurrentAnimationIndex(nextIndex);
-
-      if (nextIndex >= runsNum) {
-        setIsAnimating(false);
-        setAnimatedGeoData(geoData);
-      }
-    },
-    isAnimating ? 300 : null
-  );
-
-  // Helper function to start animation
-  const startAnimation = useCallback(
-    (runsToAnimate: Activity[]) => {
-      if (runsToAnimate.length === 0) {
-        setAnimatedGeoData(geoData);
-        return;
-      }
-
-      const sliceNum =
-        runsToAnimate.length >= 8 ? Math.ceil(runsToAnimate.length / 8) : 1;
-      setAnimationRuns(runsToAnimate);
-      setCurrentAnimationIndex(sliceNum);
-      setIsAnimating(true);
-    },
-    [geoData]
-  );
+  const handleMapReady = useCallback(() => {
+    setIsMapReady(true);
+  }, []);
 
   const getMapTitle = useCallback(
     (displayItem: string, type: FilterType, rawItem: string) => {
@@ -363,8 +327,8 @@ const Index = () => {
       pendingRestoreScrollYRef.current = null;
       const applyYearChange = () => {
         setYear(y);
+        setSelectedGeoData(null);
         changeByItem(y, 'year', filterYearRuns);
-        setIsAnimating(false);
       };
 
       if (y === TOTAL_FILTER_KEY) {
@@ -429,7 +393,7 @@ const Index = () => {
     setRunIndex(-1);
     setCustomTitle('');
     setMapFitMode('cluster');
-    setIsAnimating(false);
+    setSelectedGeoData(null);
     if (window.location.hash) {
       window.history.pushState(null, '', window.location.pathname);
     }
@@ -727,18 +691,14 @@ const Index = () => {
       }
 
       // Create geoData for selected runs and calculate adaptive bounds
-      const selectedGeoData = geoJsonForRuns(selectedRuns);
+      const nextSelectedGeoData = geoJsonForRuns(selectedRuns);
       const selectedBounds = getBoundsForGeoData(
-        selectedGeoData,
+        nextSelectedGeoData,
         mapViewportSize,
         runIds.length === 1 ? 'all' : mapFitMode
       );
 
-      // Stop any existing animation
-      setIsAnimating(false);
-
-      // Update the animated geoData immediately to trigger RunMap animation
-      setAnimatedGeoData(selectedGeoData);
+      setSelectedGeoData(nextSelectedGeoData);
 
       // For single run, trigger animation by incrementing the trigger
       if (runIds.length === 1) {
@@ -757,7 +717,7 @@ const Index = () => {
   const handleFitBounds = useCallback(() => {
     if (singleRunId !== null) {
       setViewState(
-        getBoundsForGeoData(animatedGeoData, mapViewportSize, 'all')
+        getBoundsForGeoData(displayedGeoData, mapViewportSize, 'all')
       );
       return;
     }
@@ -774,7 +734,7 @@ const Index = () => {
 
     setMapFitMode((prev) => (prev === 'cluster' ? 'all' : 'cluster'));
   }, [
-    animatedGeoData,
+    displayedGeoData,
     bounds,
     hasMapOutliers,
     mapViewportSize,
@@ -827,12 +787,12 @@ const Index = () => {
     }
   }, [bounds, singleRunId]);
 
-  // Animate geoData when runs change
+  // Clear single/subset selection override whenever filter returns to overview
   useEffect(() => {
     if (singleRunId === null) {
-      startAnimation(runs);
+      setSelectedGeoData(null);
     }
-  }, [runs, startAnimation, singleRunId]);
+  }, [runs, singleRunId]);
 
   const handleSvgSelectRuns = useCallback(
     (runIds: RunIds, source?: SvgSelectSource) => {
@@ -867,7 +827,6 @@ const Index = () => {
         func: filterYearRuns,
       });
       setMapFitMode('cluster');
-      setIsAnimating(false);
 
       if (runIds.length === 1) {
         const runId = runIds[0];
@@ -1079,16 +1038,31 @@ const Index = () => {
           </div>
         </div>
 
-        <RunMap
-          title={title}
-          viewState={viewState}
-          geoData={animatedGeoData}
-          setViewState={setViewState}
-          animationTrigger={animationTrigger}
-          onViewportSizeChange={handleMapViewportSizeChange}
-          onFitBounds={handleFitBounds}
-          fitBoundsTitle={fitBoundsTitle}
-        />
+        <div className={styles.mapStage}>
+          <Suspense fallback={null}>
+            <RunMap
+              title={title}
+              viewState={viewState}
+              geoData={displayedGeoData}
+              setViewState={setViewState}
+              animationTrigger={animationTrigger}
+              onViewportSizeChange={handleMapViewportSizeChange}
+              onFitBounds={handleFitBounds}
+              fitBoundsTitle={fitBoundsTitle}
+              onReady={handleMapReady}
+            />
+          </Suspense>
+          {!isMapReady && (
+            <RouteHeatmapCanvas
+              title={title}
+              geoData={displayedGeoData}
+              viewState={viewState}
+              onViewportSizeChange={handleMapViewportSizeChange}
+              className={styles.mapPreviewCanvas}
+              titleClassName={styles.mapPreviewTitle}
+            />
+          )}
+        </div>
         {returnToTotal && year !== TOTAL_FILTER_KEY && (
           <div className={styles.returnBar} data-return-to-total="true">
             <span className={styles.returnSummary}>
@@ -1139,8 +1113,6 @@ const Index = () => {
           </Suspense>
         </div>
       </div>
-      {/* Enable Audiences in Vercel Analytics: https://vercel.com/docs/concepts/analytics/audiences/quickstart */}
-      {import.meta.env.VERCEL && <Analytics />}
     </Layout>
   );
 };

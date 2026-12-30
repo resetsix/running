@@ -81,9 +81,6 @@ export default defineConfig({
     }),
   ],
   base: process.env.PATH_PREFIX || '/',
-  define: {
-    'import.meta.env.VERCEL': JSON.stringify(process.env.VERCEL),
-  },
   build: {
     manifest: true,
     outDir: './dist', // for user easy to use, vercel use default dir -> dist
@@ -91,12 +88,11 @@ export default defineConfig({
       output: {
         manualChunks: (id: string) => {
           if (id.includes('node_modules')) {
-            return 'vendors';
-          } else {
-            for (const item of individuallyPackages) {
-              if (id.includes(item)) {
-                return item;
-              }
+            return;
+          }
+          for (const item of individuallyPackages) {
+            if (id.includes(item)) {
+              return item;
             }
           }
         },

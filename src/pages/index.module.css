@@ -1,3 +1,39 @@
+.mapStage {
+  position: relative;
+  width: 100%;
+  height: 600px;
+  max-width: 100%;
+}
+
+.mapPreviewCanvas {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.mapPreviewTitle {
+  height: 29px;
+  width: 710px;
+  position: absolute;
+  bottom: 0;
+  left: 120px;
+  color: var(--color-primary);
+}
+
+@media only screen and (max-width: 768px) {
+  .mapStage {
+    height: 280px;
+  }
+
+  .mapPreviewTitle {
+    width: calc(100% - 140px);
+    left: 120px;
+    font-size: 0.8rem;
+    bottom: 5px;
+  }
+}
+
 .leftBrandHeader {
   background-color: var(--color-background);
   padding-top: 2.5rem;

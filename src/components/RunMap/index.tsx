@@ -95,6 +95,7 @@ interface IRunMapProps {
   onViewportSizeChange?: (_size: MapViewportSize) => void;
   onFitBounds?: () => void;
   fitBoundsTitle?: string;
+  onReady?: () => void;
 }
 
 const RunMap = ({
@@ -106,6 +107,7 @@ const RunMap = ({
   onViewportSizeChange,
   onFitBounds,
   fitBoundsTitle = 'Fit route bounds',
+  onReady,
 }: IRunMapProps) => {
   const { language } = useLanguage();
   const isChinese = language === 'zh-CN';
@@ -120,6 +122,13 @@ const RunMap = ({
   const [mapError, setMapError] = useState<string | null>(null);
   const mapboxLanguageControlRef = useRef<MapboxLanguage | null>(null);
   const hasWarnedMapboxLanguageRef = useRef(false);
+  const hasNotifiedReadyRef = useRef(false);
+
+  const notifyReadyOnce = useCallback(() => {
+    if (hasNotifiedReadyRef.current) return;
+    hasNotifiedReadyRef.current = true;
+    onReady?.();
+  }, [onReady]);
 
   // Use the map theme hook to get the current map theme
   const currentMapTheme = useMapTheme();
@@ -199,6 +208,7 @@ const RunMap = ({
 
       const handleStyleError = (e: any) => {
         console.error('❌ Map style failed to load:', e);
+        notifyReadyOnce();
         setMapError(
           'Map tiles failed to load. Please check your internet connection.'
         );
@@ -320,6 +330,7 @@ const RunMap = ({
         // and the first visually complete rendering of the base style has occurred.
         // it's odd. when use style other than mapbox, the style.load event is not triggered.Add commentMore actions
         // so I use data event instead of style.load event and make sure we handle it only once.
+        map.once('idle', notifyReadyOnce);
         map.on('data', (event: MapStyleDataEvent) => {
           if (event.dataType !== 'style' || mapRef.current) {
             return;
@@ -346,7 +357,7 @@ const RunMap = ({
         switchLayerVisibility(map, lights);
       }
     },
-    [isChinese, lights, mapRef]
+    [isChinese, lights, mapRef, notifyReadyOnce]
   );
 
   const initGeoDataLength = geoData.features.length;

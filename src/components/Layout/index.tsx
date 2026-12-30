@@ -1,4 +1,3 @@
-import PropTypes from 'prop-types';
 import React from 'react';
 import { Helmet } from 'react-helmet-async';
 import Header from '@/components/Header';
@@ -44,13 +43,6 @@ const Layout = ({
       <div className={contentClassName}>{children}</div>
     </>
   );
-};
-
-Layout.propTypes = {
-  children: PropTypes.node.isRequired,
-  flushBottom: PropTypes.bool,
-  hideHeader: PropTypes.bool,
-  stickyHeader: PropTypes.bool,
 };
 
 export default Layout;
