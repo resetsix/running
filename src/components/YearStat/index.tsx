@@ -1,5 +1,6 @@
 import {
   lazy,
+  memo,
   Suspense,
   useEffect,
   useLayoutEffect,
@@ -12,13 +13,12 @@ import Stat from '@/components/Stat';
 import useActivities from '@/hooks/useActivities';
 import { useLanguage } from '@/hooks/useLanguage';
 import useLabels from '@/hooks/useLabels';
-import { formatPace, shouldIncludeActivityInAveragePace } from '@/utils/utils';
 import useHover from '@/hooks/useHover';
 import { yearStats, githubYearStats } from '@assets/index';
 import { getLocalizedSvgPath } from '@/utils/language';
 import { loadSvgComponent } from '@/utils/svgUtils';
 import { SHOW_ELEVATION_GAIN, TOTAL_FILTER_KEY } from '@/utils/const';
-import { DIST_UNIT, M_TO_DIST, M_TO_ELEV } from '@/utils/utils';
+import { DIST_UNIT } from '@/utils/utils';
 import styles from './style.module.css';
 
 const PREVIEW_MEDIA_QUERY =
@@ -43,7 +43,7 @@ const YearStat = ({
   year: string;
   onClick: (_year: string) => void;
 }) => {
-  const { runningActivities: runs } = useActivities();
+  const { yearStatsByYear } = useActivities();
   const { language } = useLanguage();
   const labels = useLabels();
   const [hovered, eventHandlers] = useHover();
@@ -171,47 +171,15 @@ const YearStat = ({
     streak,
     hasHeartRate,
     avgHeartRate,
-  } = useMemo(() => {
-    const filteredRuns =
-      year === TOTAL_FILTER_KEY
-        ? runs
-        : runs.filter((run) => run.start_date_local.slice(0, 4) === year);
-
-    let distanceSum = 0;
-    let maxStreak = 0;
-    let elevationSum = 0;
-    let heartRateSum = 0;
-    let heartRateCount = 0;
-    let totalMetersAvail = 0;
-    let totalSecondsAvail = 0;
-
-    for (const run of filteredRuns) {
-      distanceSum += run.distance || 0;
-      elevationSum += run.elevation_gain || 0;
-      if (run.average_speed && shouldIncludeActivityInAveragePace(run)) {
-        totalMetersAvail += run.distance || 0;
-        totalSecondsAvail += (run.distance || 0) / run.average_speed;
-      }
-      if (run.average_heartrate) {
-        heartRateSum += run.average_heartrate;
-        heartRateCount += 1;
-      }
-      if (run.streak && run.streak > maxStreak) {
-        maxStreak = run.streak;
-      }
-    }
-
-    return {
-      runCount: filteredRuns.length,
-      sumDistance: parseFloat((distanceSum / M_TO_DIST).toFixed(1)),
-      sumElevationGainStr: (elevationSum * M_TO_ELEV).toFixed(0),
-      avgPace: formatPace(totalMetersAvail / totalSecondsAvail),
-      streak: maxStreak,
-      hasHeartRate: heartRateCount > 0,
-      avgHeartRate:
-        heartRateCount > 0 ? (heartRateSum / heartRateCount).toFixed(0) : '0',
-    };
-  }, [runs, year]);
+  } = yearStatsByYear[year] ?? {
+    runCount: 0,
+    sumDistance: 0,
+    sumElevationGainStr: '0',
+    avgPace: '0\'00"',
+    streak: 0,
+    hasHeartRate: false,
+    avgHeartRate: '0',
+  };
   const displayYearLabel = year === TOTAL_FILTER_KEY ? labels.totalLabel : year;
   const journeyDescription =
     year === TOTAL_FILTER_KEY ? '' : ` ${labels.journeyLabel}`;
@@ -282,4 +250,4 @@ const YearStat = ({
   );
 };
 
-export default YearStat;
+export default memo(YearStat);

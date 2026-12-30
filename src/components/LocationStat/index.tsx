@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import YearStat from '@/components/YearStat';
 import { TOTAL_FILTER_KEY } from '@/utils/const';
 import CitiesStat from './CitiesStat';
@@ -43,4 +44,4 @@ const LocationStat = ({
   );
 };
 
-export default LocationStat;
+export default memo(LocationStat);

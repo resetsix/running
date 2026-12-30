@@ -1,9 +1,11 @@
 import MapboxLanguage from '@mapbox/mapbox-gl-language';
 import React, {
+  memo,
   useRef,
   useCallback,
   useState,
   useEffect,
+  useLayoutEffect,
   useMemo,
 } from 'react';
 import Map, {
@@ -13,19 +15,22 @@ import Map, {
   NavigationControl,
   MapRef,
 } from 'react-map-gl';
+type MapInstance = ReturnType<MapRef['getMap']>;
 import useActivities from '@/hooks/useActivities';
 import { useLanguage } from '@/hooks/useLanguage';
 import {
+  MAP_LAYER_LIST,
   ROAD_LABEL_DISPLAY,
   MAPBOX_TOKEN,
   PROVINCE_FILL_COLOR,
   COUNTRY_FILL_COLOR,
   USE_DASH_LINE,
   LINE_OPACITY,
-  PRIVACY_MODE,
-  LIGHTS_ON,
   MAP_TILE_VENDOR,
   MAP_TILE_ACCESS_TOKEN,
+  PRIVACY_MODE,
+  LIGHTS_ON,
+  TOTAL_FILTER_KEY,
   getRuntimeSingleRunColor,
 } from '@/utils/const';
 import {
@@ -38,20 +43,22 @@ import {
 } from '@/utils/utils';
 import { RouteAnimator } from '@/utils/routeAnimation';
 import RunMarker from './RunMarker';
-import styles from './style.module.css';
-import { FeatureCollection } from 'geojson';
-import './mapbox.css';
 import FitBoundsControl from '@/components/RunMap/FitBoundsControl';
 import LightsControl from '@/components/RunMap/LightsControl';
+import { FeatureCollection } from 'geojson';
 import { useMapTheme, useThemeChangeCounter } from '@/hooks/useTheme';
+import './mapbox.css';
+import styles from './style.module.css';
 
-type MapInstance = ReturnType<MapRef['getMap']>;
-type MapStyleDataEvent = {
-  dataType?: string;
-};
+// Map style data event interface
+interface MapStyleDataEvent {
+  dataType: string;
+}
+
 type MapStyleSource = {
   url?: string;
 };
+
 type MapStyleWithSources = {
   sources?: Record<string, MapStyleSource>;
 };
@@ -61,6 +68,40 @@ const PRIVACY_EMPTY_STYLE = {
   sources: {},
   layers: [],
 };
+
+const ZERO_OPACITY_TRANSITION = { duration: 0, delay: 0 };
+
+const LINE_LAYOUT = {
+  'line-join': 'round' as const,
+  'line-cap': 'round' as const,
+};
+
+const FULLSCREEN_BUTTON_STYLE: React.CSSProperties = {
+  position: 'absolute',
+  marginTop: '29.2px',
+  right: '0px',
+  opacity: 0.3,
+};
+
+const MAP_CANVAS_STYLE: React.CSSProperties = {
+  width: '100%',
+  height: '100%',
+  maxWidth: '100%',
+};
+
+const NAV_CONTROL_STYLE: React.CSSProperties = { opacity: 0.3 };
+
+const PROVINCE_PAINT = {
+  'fill-color': PROVINCE_FILL_COLOR,
+};
+
+const COUNTRY_PAINT = {
+  'fill-color': COUNTRY_FILL_COLOR,
+  'fill-opacity': ['case', ['==', ['get', 'name'], '中国'], 0.1, 0.5] as any,
+};
+
+const isRouteLayerId = (id: string) =>
+  id.startsWith('runs-') || id === 'animated-run';
 
 const lineCoordinates = (geoData: FeatureCollection): Coordinate[] => {
   const geometry = geoData.features[0]?.geometry;
@@ -87,62 +128,82 @@ const supportsMapboxLanguageStyle = (
 };
 
 interface IRunMapProps {
-  title: string;
-  viewState: IViewState;
-  setViewState: (_viewState: IViewState) => void;
+  targetViewState: IViewState;
+  cameraVersion: number;
   geoData: FeatureCollection;
-  animationTrigger?: number; // Optional trigger to force animation replay
+  allGeoData: FeatureCollection;
+  /** When set to a year string (e.g. '2026') or 'Total', switches pre-bucketed year layers via GPU opacity (0ms, zero worker re-bucketing). Null activates custom visibleRunIds filter layer. */
+  activeYearFilter: string | null;
+  visibleRunIds: string[];
+  hasOutliers: boolean;
+  isSingleRunMode: boolean;
+  animationTrigger?: number;
   onViewportSizeChange?: (_size: MapViewportSize) => void;
-  onFitBounds?: () => void;
+  onBigMapChange?: (_isBigMap: boolean) => void;
+  onToggleScope?: () => void;
   fitBoundsTitle?: string;
-  onReady?: () => void;
 }
 
 const RunMap = ({
-  title,
-  viewState,
-  setViewState,
+  targetViewState,
+  cameraVersion,
   geoData,
+  allGeoData,
+  activeYearFilter,
+  visibleRunIds,
+  hasOutliers,
+  isSingleRunMode,
   animationTrigger,
   onViewportSizeChange,
-  onFitBounds,
+  onBigMapChange,
+  onToggleScope,
   fitBoundsTitle = 'Fit route bounds',
-  onReady,
 }: IRunMapProps) => {
   const { language } = useLanguage();
   const isChinese = language === 'zh-CN';
-  const { allCountries, allProvinces } = useActivities();
+  const { allCountries, allProvinces, allYears } = useActivities();
   const mapContainerRef = useRef<HTMLDivElement>(null);
-  const mapRef = useRef<MapRef>(null);
+  const mapRef = useRef<MapRef | null>(null);
+  const boundMapRef = useRef<MapInstance | null>(null);
+  const styleInitializedRef = useRef(false);
+  const hasAppliedInitialCameraRef = useRef(false);
+  const initialViewStateRef = useRef<IViewState>({ ...targetViewState });
+  const latestTargetViewStateRef = useRef<IViewState>(targetViewState);
+  latestTargetViewStateRef.current = targetViewState;
+
+  const [mapReady, setMapReady] = useState(false);
+  const [isBigMap, setIsBigMap] = useState(
+    () => (targetViewState.zoom ?? 0) <= 3
+  );
+
   const [lights, setLights] = useState(PRIVACY_MODE ? false : LIGHTS_ON);
-  // layers that should remain visible when lights are off
-  const keepWhenLightsOff = ['runs2', 'runs2-indoor', 'animated-run'];
   const [mapGeoData, setMapGeoData] = useState<FeatureCollection | null>(null);
   const [isLoadingMapData, setIsLoadingMapData] = useState(false);
   const [mapError, setMapError] = useState<string | null>(null);
   const mapboxLanguageControlRef = useRef<MapboxLanguage | null>(null);
   const hasWarnedMapboxLanguageRef = useRef(false);
-  const hasNotifiedReadyRef = useRef(false);
 
-  const notifyReadyOnce = useCallback(() => {
-    if (hasNotifiedReadyRef.current) return;
-    hasNotifiedReadyRef.current = true;
-    onReady?.();
-  }, [onReady]);
+  // Sync camera imperatively before paint when target bounds or explicit fit request changes
+  useLayoutEffect(() => {
+    const nextIsBig = (targetViewState.zoom ?? 0) <= 3;
+    setIsBigMap((prev) => (prev === nextIsBig ? prev : nextIsBig));
+    const map = mapRef.current?.getMap();
+    if (!map) return;
+    hasAppliedInitialCameraRef.current = true;
+    map.jumpTo({
+      center: [targetViewState.longitude ?? 0, targetViewState.latitude ?? 0],
+      zoom: targetViewState.zoom ?? 3,
+    });
+  }, [targetViewState, cameraVersion]);
 
-  // Use the map theme hook to get the current map theme
   const currentMapTheme = useMapTheme();
-  // Listen for theme changes to update single run color
   const themeChangeCounter = useThemeChangeCounter();
 
-  // Get theme-aware single run color that updates when theme changes
   const singleRunColor = useMemo(
     () => getRuntimeSingleRunColor(),
     [themeChangeCounter]
   );
 
-  // Generate map style based on current theme; in PRIVACY_MODE use an empty
-  // blank style so detailed basemap buildings/roads never appear at any zoom.
   const mapStyle = useMemo(
     () =>
       PRIVACY_MODE
@@ -151,111 +212,58 @@ const RunMap = ({
     [currentMapTheme]
   );
 
-  // Mapbox GL JS requires a token even when using other vendors
-  // Always use the MAPBOX_TOKEN from const.ts (user may have set their own token)
-  const mapboxAccessToken = useMemo(() => {
-    return MAPBOX_TOKEN;
-  }, []);
-
-  // Update map when theme changes
+  // Auto-hide road labels on non-privacy map styles
   useEffect(() => {
-    if (PRIVACY_MODE) {
-      return;
-    }
+    if (PRIVACY_MODE || !mapReady) return;
     if (mapRef.current) {
       const map = mapRef.current.getMap();
-
-      // Save current map state before changing style
-      const currentCenter = map.getCenter();
-      const currentZoom = map.getZoom();
-      const currentBearing = map.getBearing();
-      const currentPitch = map.getPitch();
-
-      // Apply new style
-      map.setStyle(mapStyle);
-
-      // Create a stable handler for style.load to ensure proper cleanup
-      const handleStyleLoad = () => {
-        // Add a small delay to ensure style is fully loaded
-        setTimeout(() => {
-          try {
-            // Restore map view state
-            map.setCenter(currentCenter);
-            map.setZoom(currentZoom);
-            map.setBearing(currentBearing);
-            map.setPitch(currentPitch);
-
-            // Reapply layer visibility settings with current lights state
-            switchLayerVisibility(map, lights);
-          } catch (error) {
-            console.warn('Error applying map style changes:', error);
+      if (map && !ROAD_LABEL_DISPLAY) {
+        MAP_LAYER_LIST.forEach((layerId) => {
+          if (map.getLayer(layerId)) {
+            map.setLayoutProperty(layerId, 'visibility', 'none');
           }
-        }, 100);
-      };
-
-      // Use once to automatically remove the listener after it fires
-      map.once('style.load', handleStyleLoad);
+        });
+      }
     }
-  }, [mapStyle, lights]); // Include lights to ensure layer visibility updates correctly when theme changes
+  }, [mapReady, lights]);
 
+  // Monitor map errors
   useEffect(() => {
-    if (mapRef.current) {
-      const map = mapRef.current.getMap();
+    if (!mapReady || !mapRef.current) return;
+    const map = mapRef.current.getMap();
+    if (!map) return;
 
-      // Track tile loading errors
-      let tileErrorCount = 0;
-      const MAX_TILE_ERRORS = 10;
+    let tileErrorCount = 0;
+    const MAX_TILE_ERRORS = 3;
 
-      const handleStyleError = (e: any) => {
-        console.error('❌ Map style failed to load:', e);
-        notifyReadyOnce();
-        setMapError(
-          'Map tiles failed to load. Please check your internet connection.'
-        );
+    const handleStyleError = (e: any) => {
+      console.error('❌ Map style failed to load:', e);
+      setMapError(
+        'Map tiles failed to load. Please check your internet connection.'
+      );
+    };
 
-        if (MAP_TILE_VENDOR === 'mapcn') {
-          console.warn('⚠️ Carto Basemaps (MapCN) failed to load.');
-          console.info('💡 Possible solutions:');
-          console.info('   1. Check your internet connection');
-          console.info(
-            '   2. If in China, Carto may be blocked.  Try fallback:'
-          );
-          console.info('      - Change MAP_TILE_VENDOR to "mapcn_openfreemap"');
-          console.info(
-            '      - Or use MAP_TILE_VENDOR = "maptiler" with free token'
-          );
-        }
-      };
+    const handleTileError = () => {
+      tileErrorCount += 1;
+      if (tileErrorCount === MAX_TILE_ERRORS) {
+        console.error(`❌ ${MAX_TILE_ERRORS}+ tile loading errors detected`);
+      }
+    };
 
-      const handleTileError = () => {
-        tileErrorCount++;
+    map.on('error', handleStyleError);
+    map.on('tileerror', handleTileError);
 
-        if (tileErrorCount === MAX_TILE_ERRORS) {
-          console.error(`❌ ${MAX_TILE_ERRORS}+ tile loading errors detected`);
-          console.warn('⚠️ Map tiles are not loading properly.');
-          console.info(
-            '💡 Try switching to a different provider in src/utils/const.ts'
-          );
-        }
-      };
+    return () => {
+      map.off('error', handleStyleError);
+      map.off('tileerror', handleTileError);
+    };
+  }, [mapReady]);
 
-      map.on('error', handleStyleError);
-      map.on('tileerror', handleTileError);
-
-      // Cleanup
-      return () => {
-        map.off('error', handleStyleError);
-        map.off('tileerror', handleTileError);
-      };
-    }
-  }, [mapRef]);
-
-  // animation state (single run only)
+  // Single-run route animation state
   const [animatedPoints, setAnimatedPoints] = useState<Coordinate[]>([]);
   const routeAnimatorRef = useRef<RouteAnimator | null>(null);
   const lastRouteKeyRef = useRef<string | null>(null);
 
-  // Memoize filter arrays to prevent recreating them on every render
   const filterProvinces = useMemo(() => {
     const filtered = allProvinces.slice();
     filtered.unshift('in', 'name');
@@ -268,71 +276,67 @@ const RunMap = ({
     return filtered;
   }, [allCountries]);
 
-  /**
-   * Toggle visibility of map layers based on lights setting
-   * @param map - The Mapbox map instance
-   * @param lights - Whether lights are on or off
-   */
-  function switchLayerVisibility(map: MapInstance, lights: boolean) {
-    if (PRIVACY_MODE) return;
-    const styleJson = map.getStyle();
-    if (!styleJson?.layers) return;
-    styleJson.layers.forEach((it: { id: string }) => {
-      if (!keepWhenLightsOff.includes(it.id)) {
-        if (lights) map.setLayoutProperty(it.id, 'visibility', 'visible');
-        else map.setLayoutProperty(it.id, 'visibility', 'none');
-      }
-    });
-  }
+  const switchLayerVisibility = useCallback(
+    (map: MapInstance, lightsOn: boolean) => {
+      if (PRIVACY_MODE) return;
+      const styleJson = map.getStyle();
+      if (!styleJson?.layers) return;
+      styleJson.layers.forEach((it: { id: string }) => {
+        if (!isRouteLayerId(it.id)) {
+          map.setLayoutProperty(
+            it.id,
+            'visibility',
+            lightsOn ? 'visible' : 'none'
+          );
+        }
+      });
+    },
+    []
+  );
 
-  // Apply layer visibility when lights setting changes
   useEffect(() => {
-    if (mapRef.current) {
+    if (mapReady && mapRef.current) {
       const map = mapRef.current.getMap();
-      // Add a small delay to ensure map is ready
-      setTimeout(() => {
+      const timer = window.setTimeout(() => {
         try {
           switchLayerVisibility(map, lights);
         } catch (error) {
           console.warn('Error switching layer visibility:', error);
         }
       }, 50);
+      return () => window.clearTimeout(timer);
     }
-  }, [lights]);
+  }, [mapReady, lights, switchLayerVisibility]);
 
   const mapRefCallback = useCallback(
-    (ref: MapRef) => {
-      if (ref !== null) {
-        const map = ref.getMap();
-        if (map && isChinese && mapboxLanguageControlRef.current === null) {
-          if (
-            MAP_TILE_VENDOR === 'mapbox' &&
-            supportsMapboxLanguageStyle(
-              map.getStyle() as MapStyleWithSources | undefined
-            )
-          ) {
-            const languageControl = new MapboxLanguage({
-              defaultLanguage: 'zh-Hans',
-            });
-            map.addControl(languageControl);
-            mapboxLanguageControlRef.current = languageControl;
-          } else if (
-            import.meta.env.DEV &&
-            !hasWarnedMapboxLanguageRef.current
-          ) {
-            console.info(
-              'Skipping MapboxLanguage because the current map style is not compatible with Mapbox Streets language fields.'
-            );
-            hasWarnedMapboxLanguageRef.current = true;
-          }
+    (ref: MapRef | null) => {
+      mapRef.current = ref;
+      if (ref === null) {
+        boundMapRef.current = null;
+        styleInitializedRef.current = false;
+        setMapReady(false);
+        return;
+      }
+
+      const map = ref.getMap();
+      const isNewMap = map !== boundMapRef.current;
+
+      if (isNewMap && map) {
+        boundMapRef.current = map;
+        styleInitializedRef.current = false;
+        setMapReady(true);
+
+        if (!hasAppliedInitialCameraRef.current) {
+          hasAppliedInitialCameraRef.current = true;
+          const target = latestTargetViewStateRef.current;
+          map.jumpTo({
+            center: [target.longitude ?? 0, target.latitude ?? 0],
+            zoom: target.zoom ?? 3,
+          });
         }
-        // all style resources have been downloaded
-        // and the first visually complete rendering of the base style has occurred.
-        // it's odd. when use style other than mapbox, the style.load event is not triggered.Add commentMore actions
-        // so I use data event instead of style.load event and make sure we handle it only once.
-        map.once('idle', notifyReadyOnce);
+
         map.on('data', (event: MapStyleDataEvent) => {
-          if (event.dataType !== 'style' || mapRef.current) {
+          if (event.dataType !== 'style' || styleInitializedRef.current) {
             return;
           }
           if (!ROAD_LABEL_DISPLAY) {
@@ -348,20 +352,38 @@ const RunMap = ({
               map.removeLayer(layerId);
             });
           }
-          mapRef.current = ref;
+          styleInitializedRef.current = true;
           switchLayerVisibility(map, lights);
         });
       }
-      if (mapRef.current) {
-        const map = mapRef.current.getMap();
+
+      if (map && isChinese && mapboxLanguageControlRef.current === null) {
+        if (
+          MAP_TILE_VENDOR === 'mapbox' &&
+          supportsMapboxLanguageStyle(
+            map.getStyle() as MapStyleWithSources | undefined
+          )
+        ) {
+          const languageControl = new MapboxLanguage({
+            defaultLanguage: 'zh-Hans',
+          });
+          map.addControl(languageControl);
+          mapboxLanguageControlRef.current = languageControl;
+        } else if (import.meta.env.DEV && !hasWarnedMapboxLanguageRef.current) {
+          hasWarnedMapboxLanguageRef.current = true;
+        }
+      }
+
+      if (map && styleInitializedRef.current) {
         switchLayerVisibility(map, lights);
       }
     },
-    [isChinese, lights, mapRef, notifyReadyOnce]
+    [isChinese, lights, switchLayerVisibility]
   );
 
-  const initGeoDataLength = geoData.features.length;
-  const isBigMap = (viewState.zoom ?? 0) <= 3;
+  useEffect(() => {
+    onBigMapChange?.(isBigMap);
+  }, [isBigMap, onBigMapChange]);
 
   useEffect(() => {
     if (isBigMap && isChinese && !mapGeoData && !isLoadingMapData) {
@@ -377,64 +399,206 @@ const RunMap = ({
     }
   }, [isBigMap, isChinese, mapGeoData, isLoadingMapData]);
 
-  let combinedGeoData = geoData;
-  if (isBigMap && isChinese && mapGeoData) {
-    // Show boundary and line together, combine geoData(only when not combine yet)
-    if (geoData.features.length === initGeoDataLength) {
-      combinedGeoData = {
-        type: 'FeatureCollection',
-        features: geoData.features.concat(mapGeoData.features),
-      };
-    }
-  }
-
-  // Memoize expensive calculations
   const { isSingleRun, startLon, startLat, endLon, endLat, isIndoorRun } =
     useMemo(() => {
       const points = lineCoordinates(geoData);
       const isSingle = geoData.features.length === 1 && points.length > 0;
 
-      let startLon = 0;
-      let startLat = 0;
-      let endLon = 0;
-      let endLat = 0;
-      let isIndoor = false;
+      let sLon = 0;
+      let sLat = 0;
+      let eLon = 0;
+      let eLat = 0;
+      let indoor = false;
 
       if (isSingle) {
-        [startLon, startLat] = points[0];
-        [endLon, endLat] = points[points.length - 1];
-        isIndoor = geoData.features[0].properties?.indoor === true;
+        [sLon, sLat] = points[0];
+        [eLon, eLat] = points[points.length - 1];
+        indoor = geoData.features[0].properties?.indoor === true;
       }
 
       return {
         isSingleRun: isSingle,
-        startLon,
-        startLat,
-        endLon,
-        endLat,
-        isIndoorRun: isIndoor,
+        startLon: sLon,
+        startLat: sLat,
+        endLon: eLon,
+        endLat: eLat,
+        isIndoorRun: indoor,
       };
     }, [geoData]);
 
-  const dash = useMemo(() => {
-    return USE_DASH_LINE && !isSingleRun && !isBigMap ? [2, 2] : [2, 0];
-  }, [isSingleRun, isBigMap]);
+  const dash = useMemo(
+    () => (USE_DASH_LINE && !isSingleRun && !isBigMap ? [2, 2] : [2, 0]),
+    [isSingleRun, isBigMap]
+  );
+
+  const activeOutdoorOpacity =
+    isSingleRun || isBigMap || !lights ? 1 : LINE_OPACITY;
+  const activeIndoorOpacity =
+    isSingleRun || isBigMap || !lights ? 0.6 : LINE_OPACITY * 0.6;
+  const activeLineWidth = isBigMap && lights ? 1 : 2;
+
+  // Static per-year filters (never change -> zero Mapbox Worker re-bucketing on year switch!)
+  const yearLayerDefs = useMemo(
+    () =>
+      allYears.map((y) => ({
+        year: y,
+        outdoorId: `runs-year-${y}`,
+        indoorId: `runs-year-indoor-${y}`,
+        outdoorFilter: [
+          'all',
+          ['!=', ['get', 'indoor'], true],
+          ['==', ['get', 'year'], y],
+        ] as any,
+        indoorFilter: [
+          'all',
+          ['==', ['get', 'indoor'], true],
+          ['==', ['get', 'year'], y],
+        ] as any,
+      })),
+    [allYears]
+  );
+
+  // Memoized paint presets shared across active/hidden year layers
+  const yearOutdoorActivePaint = useMemo(
+    () => ({
+      'line-color': ['get', 'color'] as any,
+      'line-width': activeLineWidth,
+      'line-dasharray': dash,
+      'line-opacity': activeOutdoorOpacity,
+      'line-opacity-transition': ZERO_OPACITY_TRANSITION,
+      'line-blur': 1,
+    }),
+    [activeLineWidth, activeOutdoorOpacity, dash]
+  );
+
+  const yearOutdoorHiddenPaint = useMemo(
+    () => ({
+      'line-color': ['get', 'color'] as any,
+      'line-width': activeLineWidth,
+      'line-dasharray': dash,
+      'line-opacity': 0,
+      'line-opacity-transition': ZERO_OPACITY_TRANSITION,
+      'line-blur': 1,
+    }),
+    [activeLineWidth, dash]
+  );
+
+  const yearIndoorActivePaint = useMemo(
+    () => ({
+      'line-color': ['get', 'color'] as any,
+      'line-width': activeLineWidth,
+      'line-dasharray': [4, 3],
+      'line-opacity': activeIndoorOpacity,
+      'line-opacity-transition': ZERO_OPACITY_TRANSITION,
+      'line-blur': 1,
+    }),
+    [activeIndoorOpacity, activeLineWidth]
+  );
+
+  const yearIndoorHiddenPaint = useMemo(
+    () => ({
+      'line-color': ['get', 'color'] as any,
+      'line-width': activeLineWidth,
+      'line-dasharray': [4, 3],
+      'line-opacity': 0,
+      'line-opacity-transition': ZERO_OPACITY_TRANSITION,
+      'line-blur': 1,
+    }),
+    [activeLineWidth]
+  );
+
+  // Fallback filter layers for non-year filters (city / period / single run selection)
+  const useCustomFilterLayer = activeYearFilter === null;
+
+  const customOutdoorFilter = useMemo(
+    (): any =>
+      useCustomFilterLayer
+        ? [
+            'all',
+            ['!=', ['get', 'indoor'], true],
+            ['in', ['get', 'run_id'], ['literal', visibleRunIds]],
+          ]
+        : ['==', ['get', 'run_id'], '__none__'],
+    [useCustomFilterLayer, visibleRunIds]
+  );
+
+  const customIndoorFilter = useMemo(
+    (): any =>
+      useCustomFilterLayer
+        ? [
+            'all',
+            ['==', ['get', 'indoor'], true],
+            ['in', ['get', 'run_id'], ['literal', visibleRunIds]],
+          ]
+        : ['==', ['get', 'run_id'], '__none__'],
+    [useCustomFilterLayer, visibleRunIds]
+  );
+
+  const animatedRunSourceData = useMemo(
+    () => ({
+      type: 'FeatureCollection' as const,
+      features: [
+        {
+          type: 'Feature' as const,
+          properties: { color: singleRunColor },
+          geometry: {
+            type: 'LineString' as const,
+            coordinates: animatedPoints,
+          },
+        },
+      ],
+    }),
+    [animatedPoints, singleRunColor]
+  );
+
+  const animatedRunPaint = useMemo(
+    () => ({
+      'line-color': ['get', 'color'] as any,
+      'line-width': isIndoorRun ? 2 : 3,
+      'line-opacity': 1,
+      'line-dasharray': isIndoorRun ? [4, 3] : [2, 0],
+    }),
+    [isIndoorRun]
+  );
 
   const onMove = useCallback(
-    ({ viewState }: { viewState: IViewState }) => {
-      setViewState(viewState);
+    ({ viewState: next }: { viewState: IViewState }) => {
+      const nextIsBig = (next.zoom ?? 0) <= 3;
+      setIsBigMap((prev) => (prev === nextIsBig ? prev : nextIsBig));
     },
-    [setViewState]
-  );
-
-  const style: React.CSSProperties = useMemo(
-    () => ({
-      width: '100%',
-      height: '100%',
-      maxWidth: '100%', // Prevent overflow on mobile
-    }),
     []
   );
+
+  const handleFitBoundsClick = useCallback(() => {
+    const map = mapRef.current?.getMap();
+    const jumpToTarget = () => {
+      map?.jumpTo({
+        center: [targetViewState.longitude ?? 0, targetViewState.latitude ?? 0],
+        zoom: targetViewState.zoom ?? 3,
+      });
+      const nextIsBig = (targetViewState.zoom ?? 0) <= 3;
+      setIsBigMap((prev) => (prev === nextIsBig ? prev : nextIsBig));
+    };
+
+    if (isSingleRunMode || !map) {
+      jumpToTarget();
+      return;
+    }
+
+    const center = map.getCenter();
+    const zoom = map.getZoom();
+    const isMovedAway =
+      Math.abs(zoom - (targetViewState.zoom ?? 0)) > 0.35 ||
+      Math.abs(center.lng - (targetViewState.longitude ?? 0)) > 0.02 ||
+      Math.abs(center.lat - (targetViewState.latitude ?? 0)) > 0.02;
+
+    if (isMovedAway || !hasOutliers) {
+      jumpToTarget();
+      return;
+    }
+
+    onToggleScope?.();
+  }, [hasOutliers, isSingleRunMode, onToggleScope, targetViewState]);
 
   useEffect(() => {
     const container = mapContainerRef.current;
@@ -456,16 +620,6 @@ const RunMap = ({
     return () => observer.disconnect();
   }, [onViewportSizeChange]);
 
-  const fullscreenButton: React.CSSProperties = useMemo(
-    () => ({
-      position: 'absolute',
-      marginTop: '29.2px',
-      right: '0px',
-      opacity: 0.3,
-    }),
-    []
-  );
-
   useEffect(() => {
     const handleFullscreenChange = () => {
       if (mapRef.current) {
@@ -478,18 +632,15 @@ const RunMap = ({
     };
   }, []);
 
-  // start route animation using RouteAnimator
   const startRouteAnimation = useCallback(() => {
     if (!isSingleRun) return;
     const points = lineCoordinates(geoData);
     if (!points || points.length < 2) return;
 
-    // Stop any existing animation
     if (routeAnimatorRef.current) {
       routeAnimatorRef.current.stop();
     }
 
-    // Create new animator
     routeAnimatorRef.current = new RouteAnimator(
       points,
       setAnimatedPoints,
@@ -498,20 +649,21 @@ const RunMap = ({
       }
     );
 
-    // Start animation
     routeAnimatorRef.current.start();
   }, [geoData, isSingleRun]);
 
-  // autoplay once when single run changes
   useEffect(() => {
-    if (!isSingleRun) return;
+    if (!isSingleRun) {
+      setAnimatedPoints([]);
+      lastRouteKeyRef.current = null;
+      return;
+    }
     const pts = lineCoordinates(geoData);
     const key = `${pts.length}-${pts[0]?.join(',')}-${pts[pts.length - 1]?.join(',')}`;
     if (key && key !== lastRouteKeyRef.current) {
       lastRouteKeyRef.current = key;
       startRouteAnimation();
     }
-    // cleanup on unmount
     return () => {
       if (routeAnimatorRef.current) {
         routeAnimatorRef.current.stop();
@@ -519,7 +671,6 @@ const RunMap = ({
     };
   }, [geoData, isSingleRun, startRouteAnimation]);
 
-  // Force animation when animationTrigger changes (for table clicks)
   useEffect(() => {
     if (animationTrigger && animationTrigger > 0 && isSingleRun) {
       startRouteAnimation();
@@ -534,16 +685,17 @@ const RunMap = ({
   return (
     <div ref={mapContainerRef} className={styles.mapContainer}>
       <Map
-        {...viewState}
+        initialViewState={initialViewStateRef.current}
         onMove={onMove}
         onClick={handleMapClick}
-        style={style}
+        style={MAP_CANVAS_STYLE}
         mapStyle={mapStyle}
         ref={mapRefCallback}
         attributionControl={false}
         scrollZoom={false}
         cooperativeGestures={isTouchDevice()}
-        mapboxAccessToken={mapboxAccessToken}
+        mapboxAccessToken={MAPBOX_TOKEN}
+        maxTileCacheSize={256}
       >
         {mapError && (
           <div className={styles.mapErrorNotification}>
@@ -551,105 +703,88 @@ const RunMap = ({
             <button onClick={() => window.location.reload()}>
               Reload Page
             </button>
-            <a
-              href="https://github.com/yihong0618/running_page#map-tiles-customization"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Troubleshooting Guide
-            </a>
           </div>
         )}
-        <Source id="data" type="geojson" data={combinedGeoData}>
+        {isBigMap && isChinese && mapGeoData && (
+          <Source id="world-map" type="geojson" data={mapGeoData}>
+            <Layer
+              id="province"
+              type="fill"
+              paint={PROVINCE_PAINT}
+              filter={filterProvinces}
+            />
+            <Layer
+              id="countries"
+              type="fill"
+              paint={COUNTRY_PAINT}
+              filter={filterCountries}
+            />
+          </Source>
+        )}
+        <Source
+          id="data"
+          type="geojson"
+          data={allGeoData}
+          maxzoom={18}
+          tolerance={0.45}
+        >
+          {yearLayerDefs.flatMap((def) => {
+            const isActive =
+              activeYearFilter === TOTAL_FILTER_KEY ||
+              activeYearFilter === def.year;
+            return [
+              <Layer
+                key={def.outdoorId}
+                id={def.outdoorId}
+                source="data"
+                type="line"
+                paint={
+                  isActive ? yearOutdoorActivePaint : yearOutdoorHiddenPaint
+                }
+                layout={LINE_LAYOUT}
+                filter={def.outdoorFilter}
+              />,
+              <Layer
+                key={def.indoorId}
+                id={def.indoorId}
+                source="data"
+                type="line"
+                paint={isActive ? yearIndoorActivePaint : yearIndoorHiddenPaint}
+                layout={LINE_LAYOUT}
+                filter={def.indoorFilter}
+              />,
+            ];
+          })}
           <Layer
-            id="province"
-            type="fill"
-            paint={{
-              'fill-color': PROVINCE_FILL_COLOR,
-            }}
-            filter={filterProvinces}
-          />
-          <Layer
-            id="countries"
-            type="fill"
-            paint={{
-              'fill-color': COUNTRY_FILL_COLOR,
-              // in China, fill a bit lighter while already filled provinces
-              'fill-opacity': [
-                'case',
-                ['==', ['get', 'name'], '中国'],
-                0.1,
-                0.5,
-              ],
-            }}
-            filter={filterCountries}
-          />
-          <Layer
-            id="runs2"
+            id="runs-filtered"
             type="line"
-            paint={{
-              'line-color': ['get', 'color'],
-              'line-width': isBigMap && lights ? 1 : 2,
-              'line-dasharray': dash,
-              'line-opacity':
-                isSingleRun || isBigMap || !lights ? 1 : LINE_OPACITY,
-              'line-blur': 1,
-            }}
-            layout={{
-              'line-join': 'round',
-              'line-cap': 'round',
-            }}
-            filter={['!=', ['get', 'indoor'], true]}
+            paint={
+              useCustomFilterLayer
+                ? yearOutdoorActivePaint
+                : yearOutdoorHiddenPaint
+            }
+            layout={LINE_LAYOUT}
+            filter={customOutdoorFilter}
           />
           <Layer
-            id="runs2-indoor"
+            id="runs-filtered-indoor"
             type="line"
-            paint={{
-              'line-color': ['get', 'color'],
-              'line-width': isBigMap && lights ? 1 : 2,
-              'line-dasharray': [4, 3],
-              'line-opacity':
-                isSingleRun || isBigMap || !lights ? 0.6 : LINE_OPACITY * 0.6,
-              'line-blur': 1,
-            }}
-            layout={{
-              'line-join': 'round',
-              'line-cap': 'round',
-            }}
-            filter={['==', ['get', 'indoor'], true]}
+            paint={
+              useCustomFilterLayer
+                ? yearIndoorActivePaint
+                : yearIndoorHiddenPaint
+            }
+            layout={LINE_LAYOUT}
+            filter={customIndoorFilter}
           />
         </Source>
         {isSingleRun && animatedPoints.length > 0 && (
-          <Source
-            id="animated-run"
-            type="geojson"
-            data={{
-              type: 'FeatureCollection',
-              features: [
-                {
-                  type: 'Feature',
-                  properties: { color: singleRunColor },
-                  geometry: {
-                    type: 'LineString',
-                    coordinates: animatedPoints,
-                  },
-                },
-              ],
-            }}
-          >
+          <Source id="animated-run" type="geojson" data={animatedRunSourceData}>
             <Layer
               id="animated-run"
               type="line"
-              paint={{
-                'line-color': ['get', 'color'],
-                'line-width': isIndoorRun ? 2 : 3,
-                'line-opacity': 1,
-                'line-dasharray': isIndoorRun ? [4, 3] : [2, 0],
-              }}
-              layout={{
-                'line-join': 'round',
-                'line-cap': 'round',
-              }}
+              paint={animatedRunPaint}
+              layout={LINE_LAYOUT}
             />
           </Source>
         )}
@@ -661,22 +796,19 @@ const RunMap = ({
             endLon={endLon}
           />
         )}
-        <span className={styles.runTitle}>{title}</span>
-        <FullscreenControl style={fullscreenButton} />
+        <FullscreenControl style={FULLSCREEN_BUTTON_STYLE} />
         {!PRIVACY_MODE && (
           <LightsControl setLights={setLights} lights={lights} />
         )}
-        {onFitBounds && (
-          <FitBoundsControl onFit={onFitBounds} title={fitBoundsTitle} />
-        )}
+        <FitBoundsControl onFit={handleFitBoundsClick} title={fitBoundsTitle} />
         <NavigationControl
           showCompass={false}
           position={'bottom-right'}
-          style={{ opacity: 0.3 }}
+          style={NAV_CONTROL_STYLE}
         />
       </Map>
     </div>
   );
 };
 
-export default RunMap;
+export default memo(RunMap);

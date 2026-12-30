@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useCallback } from 'react';
+import React, { memo, useState, useMemo, useCallback } from 'react';
 import useLabels from '@/hooks/useLabels';
 import {
   sortDateFunc,
@@ -169,4 +169,4 @@ const RunTable = ({
   );
 };
 
-export default RunTable;
+export default memo(RunTable);

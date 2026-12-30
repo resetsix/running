@@ -67,6 +67,7 @@
 
 .runRow {
   cursor: pointer;
+  contain: style;
   :is(td) {
     padding: 0.5rem;
     border: 0;
@@ -98,6 +99,7 @@
 .tableContainer {
   width: 100%;
   overflow-x: auto;
+  contain: layout style;
 }
 
 .runDate {

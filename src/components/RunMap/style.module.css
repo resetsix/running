@@ -36,6 +36,7 @@
   margin: 0;
   padding: 0;
   white-space: nowrap;
+  contain: layout style;
 }
 
 @media only screen and (max-width: 768px) {
@@ -53,7 +54,7 @@
   background-color: var(--color-primary);
   opacity: 0.88;
   pointer-events: none;
-  will-change: transform, width;
+  will-change: transform;
 }
 
 .activeIndicatorAnimated {
@@ -174,22 +175,162 @@
   color: var(--color-primary);
 }
 
-.runTitle {
-  height: 29px;
-  width: 710px;
+.runTitleRow {
   position: absolute;
-  bottom: 0px;
+  bottom: 6px;
   left: 120px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  height: 23px;
+  max-width: calc(100% - 210px);
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--color-primary);
+  contain: layout style;
+}
+
+.runTitle {
+  font-size: 12px;
+  line-height: 20px;
+  white-space: nowrap;
   cursor: pointer;
   color: var(--color-primary);
 }
 
+.scopeExtras {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.scopeToggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.25em;
+  height: 1.25em;
+  padding: 0;
+  border: none;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--color-run-date);
+  opacity: 0.55;
+  cursor: pointer;
+  transition:
+    color 180ms ease,
+    opacity 180ms ease;
+}
+
+.scopeToggle:hover,
+.scopeToggle:focus-visible {
+  color: var(--color-primary);
+  opacity: 0.9;
+  outline: none;
+}
+
+.scopeToggleExpanded {
+  color: var(--color-primary);
+  opacity: 0.78;
+}
+
+.scopeToggleExpanded:hover,
+.scopeToggleExpanded:focus-visible {
+  opacity: 1;
+}
+
+.scopeChevron {
+  width: 1em;
+  height: 1em;
+  transition: transform 250ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.scopeChevronExpanded {
+  transform: rotate(180deg);
+}
+
+.scopePanel {
+  display: inline-grid;
+  grid-template-columns: 0fr;
+  margin-left: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    grid-template-columns 250ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 250ms cubic-bezier(0.22, 1, 0.36, 1),
+    margin-left 250ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.scopePanelExpanded {
+  grid-template-columns: 1fr;
+  margin-left: 0.375rem;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.scopePanelOverflow {
+  overflow: hidden;
+}
+
+.scopePanelInner {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  transform: translateX(-0.5rem);
+  transition: transform 250ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.scopePanelInnerExpanded {
+  transform: translateX(0);
+}
+
+.scopeAction {
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--color-primary);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 20px;
+  font-weight: 500;
+  cursor: pointer;
+  opacity: 0.82;
+  transition: opacity 180ms ease;
+}
+
+.scopeAction:hover,
+.scopeAction:focus-visible {
+  opacity: 1;
+  outline: none;
+}
+
 @media only screen and (max-width: 768px) {
-  .runTitle {
-    width: calc(100% - 140px);
+  .runTitleRow {
     left: 120px;
-    font-size: 0.8rem;
-    bottom: 5px;
+    bottom: 6px;
+    max-width: calc(100% - 140px);
+    font-size: 12px;
+  }
+
+  .runTitle,
+  .scopeExtras,
+  .scopeAction {
+    font-size: 12px;
+    line-height: 20px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scopeChevron,
+  .scopePanel,
+  .scopePanelInner {
+    transition: none;
   }
 }
 

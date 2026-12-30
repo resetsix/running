@@ -1,7 +1,9 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -58,8 +60,10 @@ const RunMapButtons = ({
 }) => {
   const labels = useLabels();
   const { allYears } = useActivities();
-  const yearsButtons = allYears.slice();
-  yearsButtons.push(TOTAL_FILTER_KEY);
+  const yearsButtons = useMemo(
+    () => [...allYears, TOTAL_FILTER_KEY],
+    [allYears]
+  );
 
   const listRef = useRef<HTMLUListElement | null>(null);
   const itemRefs = useRef<Record<string, HTMLElement | null>>({});
@@ -157,4 +161,4 @@ const RunMapButtons = ({
   );
 };
 
-export default RunMapButtons;
+export default memo(RunMapButtons);

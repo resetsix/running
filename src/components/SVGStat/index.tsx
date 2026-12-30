@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { memo, useMemo } from 'react';
 import useActivities from '@/hooks/useActivities';
 import { useLanguage } from '@/hooks/useLanguage';
 import InstantTooltipHost from '@/components/InstantTooltip';
@@ -33,35 +33,50 @@ interface DayBucket {
   location: string;
 }
 
+interface ActiveCell {
+  date: string;
+  x: number;
+  y: number;
+  level: 1 | 2 | 3 | 4;
+  bucket: DayBucket;
+}
+
 interface YearGridData {
   year: number;
   runCount: number;
   totalDistanceM: number;
   weeksCount: number;
+  showMonths: boolean;
+  topOffset: number;
   monthMarkers: { month: number; weekIndex: number }[];
-  cells: {
-    date: string;
-    weekIndex: number;
-    dayIndex: number;
-    level: 0 | 1 | 2 | 3 | 4;
-    bucket?: DayBucket;
-  }[];
+  emptyCellsPath: string;
+  activeCells: ActiveCell[];
 }
 
-interface MilestoneRouteCard {
+interface MilestoneRouteCardBase {
   run: Activity;
   dateLabel: string;
   distanceLabel: string;
   paceLabel: string;
-  milestoneTag: string | null;
+  milestoneKind: 'fm' | 'hm' | null;
   svgPath: string | null;
   startPoint: [number, number] | null;
   endPoint: [number, number] | null;
 }
 
+interface PrecomputedSvgStatData {
+  sourceActivities: Activity[];
+  yearGrids: YearGridData[];
+  totalRuns: number;
+  totalDistanceKm: string;
+  milestoneCards: MilestoneRouteCardBase[];
+}
+
 const CELL_SIZE = 9.5;
 const CELL_GAP = 2.6;
 const CELL_STEP = CELL_SIZE + CELL_GAP;
+const CELL_RADIUS = 2.2;
+const CELL_INNER_SPAN = Number((CELL_SIZE - CELL_RADIUS * 2).toFixed(2));
 const MONTH_LABELS_ZH = [
   '1月',
   '2月',
@@ -106,15 +121,29 @@ const getIntensityLevel = (distanceM: number): 0 | 1 | 2 | 3 | 4 => {
 const formatDateIso = (year: number, monthIndex: number, day: number): string =>
   `${year}-${String(monthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 
+const formatCoord = (value: number): string =>
+  Number(value.toFixed(2)).toString();
+
+const appendRoundedRectPath = (x: number, y: number): string => {
+  const startX = formatCoord(x + CELL_RADIUS);
+  const startY = formatCoord(y);
+  const r = CELL_RADIUS;
+  const span = CELL_INNER_SPAN;
+  return `M${startX} ${startY}h${span}a${r} ${r} 0 0 1 ${r} ${r}v${span}a${r} ${r} 0 0 1 -${r} ${r}h-${span}a${r} ${r} 0 0 1 -${r} -${r}v-${span}a${r} ${r} 0 0 1 ${r} -${r}z`;
+};
+
 const buildYearGrid = (
   year: number,
-  dayMap: Map<string, DayBucket>
+  dayMap: Map<string, DayBucket>,
+  showMonths: boolean
 ): YearGridData => {
   const jan1 = new Date(year, 0, 1);
   const dec31 = new Date(year, 11, 31);
   const startDayOfWeek = (jan1.getDay() + 6) % 7; // Monday = 0
+  const topOffset = showMonths ? 16 : 0;
 
-  const cells: YearGridData['cells'] = [];
+  const emptyPathParts: string[] = [];
+  const activeCells: ActiveCell[] = [];
   const monthMarkers: YearGridData['monthMarkers'] = [];
   const seenMonths = new Set<number>();
 
@@ -139,20 +168,24 @@ const buildYearGrid = (
       monthMarkers.push({ month, weekIndex });
     }
 
+    const x = weekIndex * CELL_STEP;
+    const y = topOffset + dayIndex * CELL_STEP;
     const date = formatDateIso(year, month, day);
     const bucket = dayMap.get(date);
     if (bucket) {
       runCount += bucket.runs.length;
       totalDistanceM += bucket.distanceM;
+      const level = getIntensityLevel(bucket.distanceM);
+      activeCells.push({
+        date,
+        x,
+        y,
+        level: level === 0 ? 1 : level,
+        bucket,
+      });
+    } else {
+      emptyPathParts.push(appendRoundedRectPath(x, y));
     }
-
-    cells.push({
-      date,
-      weekIndex,
-      dayIndex,
-      level: bucket ? getIntensityLevel(bucket.distanceM) : 0,
-      bucket,
-    });
   }
 
   return {
@@ -160,8 +193,11 @@ const buildYearGrid = (
     runCount,
     totalDistanceM,
     weeksCount: maxWeekIndex + 1,
+    showMonths,
+    topOffset,
     monthMarkers,
-    cells,
+    emptyCellsPath: emptyPathParts.join(''),
+    activeCells,
   };
 };
 
@@ -231,6 +267,92 @@ const projectRouteToSvg = (
   };
 };
 
+let cachedSvgStatData: PrecomputedSvgStatData | null = null;
+
+const getPrecomputedSvgStatData = (
+  runningActivities: Activity[],
+  runningYears: string[]
+): PrecomputedSvgStatData => {
+  if (
+    cachedSvgStatData &&
+    cachedSvgStatData.sourceActivities === runningActivities
+  ) {
+    return cachedSvgStatData;
+  }
+
+  const dayMap = new Map<string, DayBucket>();
+  let totalDistM = 0;
+
+  for (const run of runningActivities) {
+    const date = run.start_date_local.slice(0, 10);
+    totalDistM += run.distance || 0;
+    const existing = dayMap.get(date);
+    if (existing) {
+      existing.distanceM += run.distance || 0;
+      existing.runs.push(run);
+      existing.runIds.push(run.run_id);
+    } else {
+      dayMap.set(date, {
+        date,
+        distanceM: run.distance || 0,
+        runs: [run],
+        runIds: [run.run_id],
+        avgSpeed: run.average_speed || 0,
+        location: getDisplayLocationForRun(run),
+      });
+    }
+  }
+
+  for (const bucket of dayMap.values()) {
+    let meters = 0;
+    let seconds = 0;
+    for (const r of bucket.runs) {
+      if (r.average_speed > 0 && r.distance > 0) {
+        meters += r.distance;
+        seconds += r.distance / r.average_speed;
+      }
+    }
+    bucket.avgSpeed = seconds > 0 ? meters / seconds : 0;
+  }
+
+  const numericYears = runningYears
+    .map((y) => Number(y))
+    .filter((y) => !Number.isNaN(y))
+    .sort((a, b) => b - a);
+
+  const yearGrids = numericYears.map((y, index) =>
+    buildYearGrid(y, dayMap, index === 0)
+  );
+
+  const milestoneCards: MilestoneRouteCardBase[] = runningActivities
+    .filter((run) => (run.distance || 0) >= MILESTONE_MIN_METERS)
+    .sort((a, b) => b.start_date_local.localeCompare(a.start_date_local))
+    .map((run) => {
+      const distKm = run.distance / 1000;
+      const milestoneKind = distKm >= 42 ? 'fm' : distKm >= 21 ? 'hm' : null;
+      const { svgPath, startPoint, endPoint } = projectRouteToSvg(run);
+      return {
+        run,
+        dateLabel: run.start_date_local.slice(0, 10).replace(/-/g, '.'),
+        distanceLabel: `${(run.distance / M_TO_DIST).toFixed(1)} ${DIST_UNIT}`,
+        paceLabel: run.average_speed ? formatPace(run.average_speed) : '-',
+        milestoneKind,
+        svgPath,
+        startPoint,
+        endPoint,
+      };
+    });
+
+  cachedSvgStatData = {
+    sourceActivities: runningActivities,
+    yearGrids,
+    totalRuns: runningActivities.length,
+    totalDistanceKm: (totalDistM / M_TO_DIST).toFixed(1),
+    milestoneCards,
+  };
+  return cachedSvgStatData;
+};
+
 const SVGStat = ({
   onSelectRuns,
   selectedRunIds = [],
@@ -245,83 +367,8 @@ const SVGStat = ({
     [selectedRunIds]
   );
 
-  const { yearGrids, totalRuns, totalDistanceKm } = useMemo(() => {
-    const dayMap = new Map<string, DayBucket>();
-    let totalDistM = 0;
-
-    for (const run of runningActivities) {
-      const date = run.start_date_local.slice(0, 10);
-      totalDistM += run.distance || 0;
-      const existing = dayMap.get(date);
-      if (existing) {
-        existing.distanceM += run.distance || 0;
-        existing.runs.push(run);
-        existing.runIds.push(run.run_id);
-      } else {
-        dayMap.set(date, {
-          date,
-          distanceM: run.distance || 0,
-          runs: [run],
-          runIds: [run.run_id],
-          avgSpeed: run.average_speed || 0,
-          location: getDisplayLocationForRun(run),
-        });
-      }
-    }
-
-    for (const bucket of dayMap.values()) {
-      let meters = 0;
-      let seconds = 0;
-      for (const r of bucket.runs) {
-        if (r.average_speed > 0 && r.distance > 0) {
-          meters += r.distance;
-          seconds += r.distance / r.average_speed;
-        }
-      }
-      bucket.avgSpeed = seconds > 0 ? meters / seconds : 0;
-    }
-
-    const numericYears = runningYears
-      .map((y) => Number(y))
-      .filter((y) => !Number.isNaN(y))
-      .sort((a, b) => b - a);
-
-    return {
-      yearGrids: numericYears.map((y) => buildYearGrid(y, dayMap)),
-      totalRuns: runningActivities.length,
-      totalDistanceKm: (totalDistM / M_TO_DIST).toFixed(1),
-    };
-  }, [runningActivities, runningYears]);
-
-  const milestoneCards = useMemo<MilestoneRouteCard[]>(() => {
-    return runningActivities
-      .filter((run) => (run.distance || 0) >= MILESTONE_MIN_METERS)
-      .sort((a, b) => b.start_date_local.localeCompare(a.start_date_local))
-      .map((run) => {
-        const distKm = run.distance / 1000;
-        const milestoneTag =
-          distKm >= 42
-            ? isChinese
-              ? '全马'
-              : 'FM'
-            : distKm >= 21
-              ? isChinese
-                ? '半马'
-                : 'HM'
-              : null;
-        const { svgPath, startPoint, endPoint } = projectRouteToSvg(run);
-        return {
-          run,
-          dateLabel: run.start_date_local.slice(0, 10).replace(/-/g, '.'),
-          distanceLabel: `${(run.distance / M_TO_DIST).toFixed(1)} ${DIST_UNIT}`,
-          paceLabel: run.average_speed ? formatPace(run.average_speed) : '-',
-          milestoneTag,
-          svgPath,
-          startPoint,
-          endPoint,
-        };
-      });
-  }, [isChinese, runningActivities]);
+  const { yearGrids, totalRuns, totalDistanceKm, milestoneCards } =
+    getPrecomputedSvgStatData(runningActivities, runningYears);
 
   const monthLabels = isChinese ? MONTH_LABELS_ZH : MONTH_LABELS_EN;
   const hasSelection = selectedRunIds.length > 0;
@@ -407,11 +454,9 @@ const SVGStat = ({
         </div>
 
         <InstantTooltipHost className={styles.yearList}>
-          {yearGrids.map((grid, gridIndex) => {
-            const showMonths = gridIndex === 0;
-            const topOffset = showMonths ? 16 : 0;
+          {yearGrids.map((grid) => {
             const svgWidth = grid.weeksCount * CELL_STEP;
-            const svgHeight = topOffset + 7 * CELL_STEP;
+            const svgHeight = grid.topOffset + 7 * CELL_STEP;
 
             return (
               <div key={grid.year} className={styles.yearBlock}>
@@ -430,7 +475,7 @@ const SVGStat = ({
                     role="img"
                     aria-label={`${grid.year} running rhythm`}
                   >
-                    {showMonths &&
+                    {grid.showMonths &&
                       grid.monthMarkers.map((marker) => (
                         <text
                           key={marker.month}
@@ -441,23 +486,13 @@ const SVGStat = ({
                           {monthLabels[marker.month]}
                         </text>
                       ))}
-                    {grid.cells.map((cell) => {
-                      const x = cell.weekIndex * CELL_STEP;
-                      const y = topOffset + cell.dayIndex * CELL_STEP;
-                      if (!cell.bucket) {
-                        return (
-                          <rect
-                            key={cell.date}
-                            x={x}
-                            y={y}
-                            width={CELL_SIZE}
-                            height={CELL_SIZE}
-                            rx={2.2}
-                            className={styles.cellEmpty}
-                          />
-                        );
-                      }
-
+                    {grid.emptyCellsPath && (
+                      <path
+                        d={grid.emptyCellsPath}
+                        className={styles.cellEmpty}
+                      />
+                    )}
+                    {grid.activeCells.map((cell) => {
                       const bucket = cell.bucket;
                       const isSelected = bucket.runIds.some((id) =>
                         selectedIdSet.has(id)
@@ -487,11 +522,11 @@ const SVGStat = ({
                           data-tip={tooltip}
                           aria-label={tooltip}
                           data-flashing={isFlashing || undefined}
-                          x={x}
-                          y={y}
+                          x={cell.x}
+                          y={cell.y}
                           width={CELL_SIZE}
                           height={CELL_SIZE}
-                          rx={2.2}
+                          rx={CELL_RADIUS}
                           className={`${styles.cellActive} ${levelClass} ${isSelected ? styles.cellSelected : ''} ${isFlashing ? styles.cellFlash : ''}`}
                           onClick={() => handleDayToggle(bucket)}
                         />
@@ -529,6 +564,16 @@ const SVGStat = ({
               const isFlashing =
                 flashTarget?.type === 'route' &&
                 flashTarget.key === card.run.run_id;
+              const milestoneTag =
+                card.milestoneKind === 'fm'
+                  ? isChinese
+                    ? '全马'
+                    : 'FM'
+                  : card.milestoneKind === 'hm'
+                    ? isChinese
+                      ? '半马'
+                      : 'HM'
+                    : null;
 
               return (
                 <button
@@ -545,9 +590,9 @@ const SVGStat = ({
                 >
                   <div className={styles.routeCardTop}>
                     <span>{card.dateLabel}</span>
-                    {card.milestoneTag && (
+                    {milestoneTag && (
                       <span className={styles.milestoneTag}>
-                        {card.milestoneTag}
+                        {milestoneTag}
                       </span>
                     )}
                   </div>
@@ -600,4 +645,4 @@ const SVGStat = ({
   );
 };
 
-export default SVGStat;
+export default memo(SVGStat);

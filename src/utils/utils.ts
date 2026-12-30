@@ -306,6 +306,105 @@ const intComma = (x = '') => {
 };
 
 const pathCache = new Map<string, Coordinate[]>();
+const simplifiedPathCache = new Map<string, Coordinate[]>();
+
+const simplifyPathRdpMeters = (
+  points: Coordinate[],
+  epsilonMeters: number
+): Coordinate[] => {
+  const n = points.length;
+  if (n <= 2 || epsilonMeters <= 0) {
+    return points;
+  }
+
+  // Coordinate is [lng, lat] after pathForRun decoding.
+  const cosLat = Math.cos((points[0][1] * Math.PI) / 180);
+  const scaleX = 111_000 * cosLat;
+  const scaleY = 111_000;
+  const xs = new Float64Array(n);
+  const ys = new Float64Array(n);
+  for (let i = 0; i < n; i += 1) {
+    xs[i] = points[i][0] * scaleX;
+    ys[i] = points[i][1] * scaleY;
+  }
+
+  const keep = new Uint8Array(n);
+  keep[0] = 1;
+  keep[n - 1] = 1;
+
+  const eps2 = epsilonMeters * epsilonMeters;
+  const stack: [number, number][] = [[0, n - 1]];
+
+  while (stack.length > 0) {
+    const [start, end] = stack.pop()!;
+    const x1 = xs[start];
+    const y1 = ys[start];
+    const x2 = xs[end];
+    const y2 = ys[end];
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const len2 = dx * dx + dy * dy;
+
+    let maxDist2 = -1;
+    let farthestIdx = -1;
+
+    for (let i = start + 1; i < end; i += 1) {
+      const px = xs[i];
+      const py = ys[i];
+      let dist2: number;
+      if (len2 === 0) {
+        const vx = px - x1;
+        const vy = py - y1;
+        dist2 = vx * vx + vy * vy;
+      } else {
+        const t = Math.max(
+          0,
+          Math.min(1, ((px - x1) * dx + (py - y1) * dy) / len2)
+        );
+        const cx = x1 + t * dx;
+        const cy = y1 + t * dy;
+        const vx = px - cx;
+        const vy = py - cy;
+        dist2 = vx * vx + vy * vy;
+      }
+
+      if (dist2 > maxDist2) {
+        maxDist2 = dist2;
+        farthestIdx = i;
+      }
+    }
+
+    if (maxDist2 > eps2 && farthestIdx !== -1) {
+      keep[farthestIdx] = 1;
+      stack.push([start, farthestIdx], [farthestIdx, end]);
+    }
+  }
+
+  const simplified: Coordinate[] = [];
+  for (let i = 0; i < n; i += 1) {
+    if (keep[i]) {
+      simplified.push(points[i]);
+    }
+  }
+  return simplified;
+};
+
+const simplifiedPathForRun = (
+  run: Activity,
+  epsilonMeters = 2
+): Coordinate[] => {
+  if (!run.summary_polyline) {
+    return [];
+  }
+  const cacheKey = `${run.run_id}|${run.summary_polyline}|${epsilonMeters}`;
+  const cached = simplifiedPathCache.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
+  const simplified = simplifyPathRdpMeters(pathForRun(run), epsilonMeters);
+  simplifiedPathCache.set(cacheKey, simplified);
+  return simplified;
+};
 
 const pathForRun = (run: Activity): Coordinate[] => {
   if (!run.summary_polyline) {
@@ -495,24 +594,35 @@ const colorForRun = (run: Activity): string => {
   }
 };
 
-const geoJsonForRuns = (runs: Activity[]): FeatureCollection => ({
-  type: 'FeatureCollection',
-  features: runs.map((run) => {
-    const points = pathForRun(run);
-    const color = colorForRun(run);
-    return {
-      type: 'Feature',
-      properties: {
-        color: color,
-        indoor: run.subtype === 'indoor' || run.subtype === 'treadmill',
-      },
-      geometry: {
-        type: 'LineString',
-        coordinates: points,
-      },
-    };
-  }),
-});
+const geoJsonForRuns = (
+  runs: Activity[],
+  options?: { simplifyMeters?: number }
+): FeatureCollection => {
+  const simplifyMeters = options?.simplifyMeters ?? 0;
+  return {
+    type: 'FeatureCollection',
+    features: runs.map((run) => {
+      const points =
+        simplifyMeters > 0
+          ? simplifiedPathForRun(run, simplifyMeters)
+          : pathForRun(run);
+      const color = colorForRun(run);
+      return {
+        type: 'Feature',
+        properties: {
+          run_id: run.run_id,
+          year: run.start_date_local.slice(0, 4),
+          color: color,
+          indoor: run.subtype === 'indoor' || run.subtype === 'treadmill',
+        },
+        geometry: {
+          type: 'LineString',
+          coordinates: points,
+        },
+      };
+    }),
+  };
+};
 
 const geoJsonForMap = async (): Promise<FeatureCollection> => {
   const [{ chinaGeojson }, worldGeoJson] = await Promise.all([
@@ -709,10 +819,13 @@ export type MapFitMode = 'cluster' | 'all';
 export type AdaptiveRouteViewResult = {
   viewState: IViewState;
   hasOutliers: boolean;
+  outlierCount: number;
 };
 
 const DEFAULT_MAP_VIEWPORT: MapViewportSize = { width: 800, height: 600 };
-const MAX_AUTO_ZOOM = 15.5;
+const MAX_AUTO_ZOOM = 18;
+const MIN_BOUNDS_SPAN_METERS = 100;
+const CLUSTER_NEIGHBOR_RADIUS_KM = 25;
 const CLUSTER_MIN_RADIUS_KM = 3.5;
 const CLUSTER_MAD_MULTIPLIER = 6;
 
@@ -758,6 +871,26 @@ const getBoundsForCoordinates = (points: Coordinate[]): GeoBounds | null => {
   ];
 };
 
+const ensureMinimumBoundsSpan = (bounds: GeoBounds): GeoBounds => {
+  const [[minLng, minLat], [maxLng, maxLat]] = bounds;
+  const centerLat = (minLat + maxLat) / 2;
+  const centerLng = (minLng + maxLng) / 2;
+  const latDegPerMeter = 1 / 111_000;
+  const cosLat = Math.max(0.1, Math.cos((centerLat * Math.PI) / 180));
+  const lngDegPerMeter = 1 / (111_000 * cosLat);
+
+  const minLatDelta = MIN_BOUNDS_SPAN_METERS * latDegPerMeter;
+  const minLngDelta = MIN_BOUNDS_SPAN_METERS * lngDegPerMeter;
+
+  const halfLat = Math.max((maxLat - minLat) / 2, minLatDelta / 2);
+  const halfLng = Math.max((maxLng - minLng) / 2, minLngDelta / 2);
+
+  return [
+    [centerLng - halfLng, centerLat - halfLat],
+    [centerLng + halfLng, centerLat + halfLat],
+  ];
+};
+
 const getVisibleRouteBounds = (
   geoData: FeatureCollection
 ): GeoBounds | null => {
@@ -771,31 +904,65 @@ const getVisibleRouteBounds = (
   return getBoundsForCoordinates(points);
 };
 
+const getSafeAreaPadding = (
+  width: number,
+  height: number,
+  spanMeters: number,
+  customPadding?: number
+): { top: number; right: number; bottom: number; left: number } => {
+  if (typeof customPadding === 'number') {
+    const safe = Math.min(
+      customPadding,
+      Math.floor(Math.min(width, height) * 0.35)
+    );
+    return { top: safe, right: safe, bottom: safe, left: safe };
+  }
+
+  const isCompact = height <= 320 || width <= 520;
+  // Scale breathing room by physical route extent so small 400m track ovals
+  // sit comfortably (~58-62% canvas height) instead of feeling blown up or tiny.
+  const breathRatio = spanMeters < 500 ? 0.2 : spanMeters < 1500 ? 0.16 : 0.11;
+  const basePadX = Math.round(width * breathRatio);
+  const basePadY = Math.round(height * breathRatio);
+
+  let top = Math.max(basePadY, isCompact ? 24 : 36);
+  let bottom = Math.max(basePadY, isCompact ? 42 : 56);
+  let left = Math.max(basePadX, isCompact ? 24 : 40);
+  let right = Math.max(basePadX, isCompact ? 48 : 68);
+
+  const maxTotalY = Math.floor(height * 0.62);
+  if (top + bottom > maxTotalY) {
+    const scaleY = maxTotalY / (top + bottom);
+    top = Math.floor(top * scaleY);
+    bottom = Math.floor(bottom * scaleY);
+  }
+
+  const maxTotalX = Math.floor(width * 0.62);
+  if (left + right > maxTotalX) {
+    const scaleX = maxTotalX / (left + right);
+    left = Math.floor(left * scaleX);
+    right = Math.floor(right * scaleX);
+  }
+
+  return { top, right, bottom, left };
+};
+
 const fitBoundsToViewport = (
   bounds: GeoBounds,
   viewport: MapViewportSize = DEFAULT_MAP_VIEWPORT,
   customPadding?: number
 ): IViewState => {
-  if (bounds[0][0] === bounds[1][0] && bounds[0][1] === bounds[1][1]) {
-    return {
-      longitude: bounds[0][0],
-      latitude: bounds[0][1],
-      zoom: 13.5,
-    };
-  }
-
+  const safeBounds = ensureMinimumBoundsSpan(bounds);
+  const [[minLng, minLat], [maxLng, maxLat]] = safeBounds;
   const width = Math.max(viewport.width, 200);
   const height = Math.max(viewport.height, 180);
-  const autoPadding = Math.round(
-    Math.min(Math.max(Math.min(width, height) * 0.1, 24), 64)
-  );
-  const maxSafePadding = Math.floor(Math.min(width, height) * 0.35);
-  const padding = Math.min(customPadding ?? autoPadding, maxSafePadding);
+  const spanMeters = approxDistanceKm(minLat, minLng, maxLat, maxLng) * 1000;
+  const padding = getSafeAreaPadding(width, height, spanMeters, customPadding);
 
   const viewState = new WebMercatorViewport({
     width,
     height,
-  }).fitBounds(bounds, { padding });
+  }).fitBounds(safeBounds, { padding });
 
   return {
     longitude: viewState.longitude,
@@ -848,42 +1015,116 @@ const getAdaptiveRouteViewState = (
     return {
       viewState: { longitude: 20, latitude: 20, zoom: 3 },
       hasOutliers: false,
+      outlierCount: 0,
     };
   }
 
-  if (routes.length <= 2) {
-    const allCoords = routes.flatMap((route) => route.coords);
-    const bounds = getBoundsForCoordinates(allCoords);
+  if (routes.length === 1) {
+    const bounds = getBoundsForCoordinates(routes[0].coords);
     return {
       viewState: bounds
         ? fitBoundsToViewport(bounds, viewport)
         : { longitude: 20, latitude: 20, zoom: 3 },
       hasOutliers: false,
+      outlierCount: 0,
     };
   }
 
-  const medianLat = medianNumber(routes.map((route) => route.lat));
-  const medianLng = medianNumber(routes.map((route) => route.lng));
-  const distances = routes.map((route) =>
-    approxDistanceKm(route.lat, route.lng, medianLat, medianLng)
+  // O(N) spatial grid bucketing (~25km cell size) to find the densest city/area
+  // cluster without O(N^2) pairwise checks, breaking ties by most recent route.
+  const cellDeg = CLUSTER_NEIGHBOR_RADIUS_KM / 111;
+  const grid = new Map<string, number[]>();
+  const routeCells: [number, number][] = new Array(routes.length);
+
+  for (let i = 0; i < routes.length; i += 1) {
+    const cx = Math.floor(routes[i].lng / cellDeg);
+    const cy = Math.floor(routes[i].lat / cellDeg);
+    routeCells[i] = [cx, cy];
+    const key = `${cx}:${cy}`;
+    const bucket = grid.get(key);
+    if (bucket) {
+      bucket.push(i);
+    } else {
+      grid.set(key, [i]);
+    }
+  }
+
+  let bestClusterIndices: number[] = [];
+  for (let i = 0; i < routes.length; i += 1) {
+    const seed = routes[i];
+    const [cx, cy] = routeCells[i];
+    const members: number[] = [];
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dy = -1; dy <= 1; dy += 1) {
+        const bucket = grid.get(`${cx + dx}:${cy + dy}`);
+        if (!bucket) continue;
+        for (const j of bucket) {
+          if (
+            approxDistanceKm(
+              seed.lat,
+              seed.lng,
+              routes[j].lat,
+              routes[j].lng
+            ) <= CLUSTER_NEIGHBOR_RADIUS_KM
+          ) {
+            members.push(j);
+          }
+        }
+      }
+    }
+    if (members.length > bestClusterIndices.length) {
+      bestClusterIndices = members;
+    }
+  }
+
+  const primaryCluster = bestClusterIndices.map((idx) => routes[idx]);
+  const centerLat = medianNumber(primaryCluster.map((route) => route.lat));
+  const centerLng = medianNumber(primaryCluster.map((route) => route.lng));
+  const primaryDistances = primaryCluster.map((route) =>
+    approxDistanceKm(route.lat, route.lng, centerLat, centerLng)
   );
-  const madDist = medianNumber(distances);
+  const madDist = medianNumber(primaryDistances);
   const thresholdKm = Math.max(
     CLUSTER_MIN_RADIUS_KM,
     madDist * CLUSTER_MAD_MULTIPLIER
   );
 
-  const inliers = routes.filter((_, index) => distances[index] <= thresholdKm);
-  const hasOutliers = inliers.length > 0 && inliers.length < routes.length;
+  const inliers = routes.filter(
+    (route) =>
+      approxDistanceKm(route.lat, route.lng, centerLat, centerLng) <=
+      thresholdKm
+  );
+  const outlierCount = routes.length - inliers.length;
+  const hasOutliers = inliers.length > 0 && outlierCount > 0;
   const activeRoutes = mode === 'cluster' && hasOutliers ? inliers : routes;
-  const activeCoords = activeRoutes.flatMap((route) => route.coords);
-  const bounds = getBoundsForCoordinates(activeCoords);
+
+  // Compute bounds in a single streaming pass (O(1) extra space, no flatMap allocation).
+  let minLng = Infinity;
+  let maxLng = -Infinity;
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  for (const route of activeRoutes) {
+    for (const [lng, lat] of route.coords) {
+      if (lng < minLng) minLng = lng;
+      if (lng > maxLng) maxLng = lng;
+      if (lat < minLat) minLat = lat;
+      if (lat > maxLat) maxLat = lat;
+    }
+  }
+  const bounds: GeoBounds | null =
+    minLng <= maxLng && minLat <= maxLat
+      ? [
+          [minLng, minLat],
+          [maxLng, maxLat],
+        ]
+      : null;
 
   return {
     viewState: bounds
       ? fitBoundsToViewport(bounds, viewport)
       : { longitude: 20, latitude: 20, zoom: 3 },
     hasOutliers,
+    outlierCount: hasOutliers ? outlierCount : 0,
   };
 };
 

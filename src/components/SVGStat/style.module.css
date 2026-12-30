@@ -129,6 +129,9 @@
   display: flex;
   flex-direction: column;
   gap: 0.45rem;
+  contain: layout style paint;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 132px;
 }
 
 .yearMeta {
@@ -264,6 +267,9 @@
   );
   text-align: left;
   cursor: pointer;
+  contain: layout style paint;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 168px;
   transition:
     border-color 200ms ease,
     background-color 200ms ease,

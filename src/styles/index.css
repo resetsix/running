@@ -133,7 +133,6 @@ img::-moz-selection {
 }
 
 body {
-  text-rendering: optimizeLegibility;
   -moz-osx-font-smoothing: grayscale;
   -webkit-font-smoothing: antialiased;
 }
@@ -141,6 +140,7 @@ body {
 .year-scroll-region {
   overscroll-behavior-y: none;
   scrollbar-width: none;
+  contain: layout style;
 }
 
 .year-scroll-region::-webkit-scrollbar {

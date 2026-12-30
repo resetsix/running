@@ -17,7 +17,7 @@ import BackIcon from '@/components/BackIcon';
 import { NavActions } from '@/components/Header';
 import Layout from '@/components/Layout';
 import LocationStat from '@/components/LocationStat';
-import RouteHeatmapCanvas from '@/components/RunMap/RouteHeatmapCanvas';
+import MapTitleBar from '@/components/RunMap/MapTitleBar';
 import RunMapButtons from '@/components/RunMap/RunMapButtons';
 import RunTable from '@/components/RunTable';
 import type { SvgSelectSource } from '@/components/SVGStat';
@@ -84,7 +84,6 @@ const Index = () => {
   const [visibleStatYear, setVisibleStatYear] = useState(latestActivityYear);
   const [runIndex, setRunIndex] = useState(-1);
   const [customTitle, setCustomTitle] = useState('');
-  const [isMapReady, setIsMapReady] = useState(false);
   const [currentFilter, setCurrentFilter] = useState<{
     item: string;
     type: FilterType;
@@ -103,6 +102,7 @@ const Index = () => {
   const [mapFitMode, setMapFitMode] = useState<MapFitMode>('cluster');
 
   const runListRef = useRef<HTMLDivElement>(null);
+  const mapStageRef = useRef<HTMLDivElement>(null);
   const leftColumnRef = useRef<HTMLDivElement>(null);
   const rightBarRef = useRef<HTMLDivElement>(null);
   const rightActionsRowRef = useRef<HTMLDivElement>(null);
@@ -110,6 +110,12 @@ const Index = () => {
   const rightYearsRowRef = useRef<HTMLDivElement>(null);
   const rightYearsInnerRef = useRef<HTMLDivElement>(null);
   const yearScrollRegionRef = useRef<HTMLDivElement>(null);
+  const yearStatOffsetsRef = useRef<{
+    items: { year: string; top: number }[];
+    clientHeight: number;
+    maxScrollTop: number;
+  }>({ items: [], clientHeight: 0, maxScrollTop: 0 });
+  const yearScrollRafRef = useRef<number | null>(null);
   const scrollToTopOnTotalRef = useRef(false);
   const pendingRestoreScrollYRef = useRef<number | null>(null);
   const lockLeftCollapsedRef = useRef(false);
@@ -147,7 +153,15 @@ const Index = () => {
   // slicing numbers or text in half.
   useLayoutEffect(() => {
     const leftColumn = leftColumnRef.current;
-    if (!leftColumn || !viewportMetrics.isDesktop) return;
+    if (
+      !leftColumn ||
+      !viewportMetrics.isDesktop ||
+      year !== TOTAL_FILTER_KEY
+    ) {
+      return;
+    }
+
+    let rafId: number | null = null;
 
     const computeTotalStickyTop = () => {
       const columnHeight = Math.ceil(leftColumn.getBoundingClientRect().height);
@@ -183,10 +197,21 @@ const Index = () => {
       setTotalStickyTop(Math.min(0, vh - columnHeight - TOTAL_STICKY_TOP_GAP));
     };
 
+    const scheduleCompute = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        computeTotalStickyTop();
+      });
+    };
+
     computeTotalStickyTop();
-    const observer = new ResizeObserver(computeTotalStickyTop);
+    const observer = new ResizeObserver(scheduleCompute);
     observer.observe(leftColumn);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
   }, [year, language, viewportMetrics.height, viewportMetrics.isDesktop]);
 
   // Parse URL hash on mount to check for run ID
@@ -240,9 +265,34 @@ const Index = () => {
     );
   }, [jumpMaxDate, runs]);
 
+  const allGeoData = useMemo(() => {
+    return geoJsonForRuns(activities, { simplifyMeters: 2 });
+  }, [activities, themeChangeCounter]);
+
+  const allFeatureById = useMemo(() => {
+    const map = new Map<string, (typeof allGeoData.features)[number]>();
+    for (const feature of allGeoData.features) {
+      const id = feature.properties?.run_id;
+      if (typeof id === 'string') {
+        map.set(id, feature);
+      }
+    }
+    return map;
+  }, [allGeoData]);
+
   const geoData = useMemo(() => {
-    return geoJsonForRuns(runs);
-  }, [runs, themeChangeCounter]);
+    const features: typeof allGeoData.features = [];
+    for (const run of runs) {
+      const existing = allFeatureById.get(run.run_id);
+      if (existing) {
+        features.push(existing);
+      }
+    }
+    return {
+      type: 'FeatureCollection' as const,
+      features,
+    };
+  }, [allFeatureById, runs]);
 
   const adaptiveRouteView = useMemo(
     () => getAdaptiveRouteViewState(geoData, mapViewportSize, mapFitMode),
@@ -250,20 +300,54 @@ const Index = () => {
   );
   const bounds = adaptiveRouteView.viewState;
   const hasMapOutliers = adaptiveRouteView.hasOutliers;
+  const mapOutlierCount = adaptiveRouteView.outlierCount;
 
-  const [viewState, setViewState] = useState<IViewState>(() => ({
-    ...bounds,
-  }));
+  const [isBigMap, setIsBigMap] = useState(() => (bounds.zoom ?? 0) <= 3);
   const isTotal = year === TOTAL_FILTER_KEY;
-  const showLocationStat = isTotal || (viewState.zoom ?? 0) <= 3;
+  const showLocationStat = isTotal || isBigMap;
 
   const [selectedGeoData, setSelectedGeoData] = useState<ReturnType<
     typeof geoJsonForRuns
   > | null>(null);
-  const displayedGeoData = selectedGeoData ?? geoData;
+  const [cameraOverride, setCameraOverride] = useState<IViewState | null>(null);
+  const [cameraVersion, setCameraVersion] = useState(0);
 
-  const handleMapReady = useCallback(() => {
-    setIsMapReady(true);
+  const displayedGeoData = selectedGeoData ?? geoData;
+  const targetViewState = cameraOverride ?? bounds;
+
+  const activeYearFilter =
+    selectedGeoData === null &&
+    singleRunId === null &&
+    currentFilter.type === 'year'
+      ? currentFilter.item
+      : null;
+
+  const visibleRunIds = useMemo(
+    () =>
+      displayedGeoData.features
+        .map((feature) => feature.properties?.run_id)
+        .filter((id): id is string => typeof id === 'string'),
+    [displayedGeoData]
+  );
+
+  const handleBigMapChange = useCallback((nextIsBigMap: boolean) => {
+    setIsBigMap((prev) => (prev === nextIsBigMap ? prev : nextIsBigMap));
+  }, []);
+
+  useLayoutEffect(() => {
+    const stage = mapStageRef.current;
+    if (!stage) return;
+
+    const rect = stage.getBoundingClientRect();
+    const width = Math.round(rect.width);
+    const height = Math.round(rect.height);
+    if (width > 0 && height > 0) {
+      setMapViewportSize((prev) =>
+        Math.abs(prev.width - width) > 2 || Math.abs(prev.height - height) > 2
+          ? { width, height }
+          : prev
+      );
+    }
   }, []);
 
   const getMapTitle = useCallback(
@@ -325,21 +409,22 @@ const Index = () => {
     (y: string) => {
       setReturnToTotal(null);
       pendingRestoreScrollYRef.current = null;
-      const applyYearChange = () => {
-        setYear(y);
-        setSelectedGeoData(null);
-        changeByItem(y, 'year', filterYearRuns);
-      };
+      // Update tab highlight urgently so the GPU underline glides at frame 0,
+      // while deferring heavy table/stats/filter updates via startTransition.
+      setYear(y);
 
       if (y === TOTAL_FILTER_KEY) {
         scrollToTopOnTotalRef.current = true;
         window.scrollTo({ top: 0, behavior: 'auto' });
-        startTransition(applyYearChange);
-        return;
+      } else {
+        scrollToTopOnTotalRef.current = false;
       }
 
-      scrollToTopOnTotalRef.current = false;
-      applyYearChange();
+      startTransition(() => {
+        setSelectedGeoData(null);
+        setCameraOverride(null);
+        changeByItem(y, 'year', filterYearRuns);
+      });
     },
     [changeByItem]
   );
@@ -394,6 +479,7 @@ const Index = () => {
     setCustomTitle('');
     setMapFitMode('cluster');
     setSelectedGeoData(null);
+    setCameraOverride(null);
     if (window.location.hash) {
       window.history.pushState(null, '', window.location.pathname);
     }
@@ -446,6 +532,8 @@ const Index = () => {
     }
   }, [year]);
 
+  const hasReturnBar = returnToTotal !== null;
+
   // Right sticky bar progressive 2-stage scroll interaction:
   // 1) Map starts scrolling (scrollY: 0 -> pushSpan): the rising map smoothly
   //    pushes Year buttons 1:1 upward into Row 1 alongside NavActions, then
@@ -454,93 +542,212 @@ const Index = () => {
   //    latest run simultaneously push both NavActions and docked Year buttons
   //    1:1 out of the top viewport (zero direction-threshold flicker).
   useEffect(() => {
-    let frame: number | null = null;
-    const syncScroll = () => {
-      if (frame !== null) return;
-      frame = window.requestAnimationFrame(() => {
-        frame = null;
-        const scrollY = Math.max(window.scrollY, 0);
+    let scrollFrame: number | null = null;
+    let resizeFrame: number | null = null;
 
-        if (!viewportMetrics.isDesktop) {
-          setIsMobileCollapsed((prev) => {
+    let metrics: {
+      actionsRowHeight: number;
+      pushSpan: number;
+      maxYearPush: number;
+      actionsClearance: number;
+      needsDynamicClearance: boolean;
+      listDocTop: number;
+    } | null = null;
+
+    let prevPaddingRight = '';
+    let prevYearTransform = '';
+    let prevBarTransform = '';
+    let prevPointerEvents = '';
+
+    const measureMetrics = () => {
+      const rightBar = rightBarRef.current;
+      const actionsRow = rightActionsRowRef.current;
+      const actionsInner = rightActionsInnerRef.current;
+      const yearsRow = rightYearsRowRef.current;
+      const yearsInner = rightYearsInnerRef.current;
+      const listEl = runListRef.current;
+
+      if (!rightBar || !actionsRow || !yearsRow) {
+        metrics = null;
+        return;
+      }
+
+      if (!viewportMetrics.isDesktop || !listEl) {
+        metrics = null;
+        if (prevBarTransform !== '') {
+          rightBar.style.transform = '';
+          prevBarTransform = '';
+        }
+        if (prevPointerEvents !== '') {
+          rightBar.style.pointerEvents = '';
+          prevPointerEvents = '';
+        }
+        if (prevYearTransform !== '') {
+          yearsRow.style.transform = '';
+          prevYearTransform = '';
+        }
+        if (prevPaddingRight !== '') {
+          yearsRow.style.paddingRight = '';
+          prevPaddingRight = '';
+        }
+        return;
+      }
+
+      const actionsRowHeight = actionsRow.offsetHeight;
+      const yearsRowHeight = yearsRow.offsetHeight;
+      const expandedHeight = actionsRowHeight + yearsRowHeight;
+      const actionsWidth = actionsInner?.getBoundingClientRect().width ?? 0;
+      const listDocTop = window.scrollY + listEl.getBoundingClientRect().top;
+
+      const actionsCenterY = actionsInner
+        ? actionsInner.offsetTop + actionsInner.offsetHeight / 2
+        : actionsRowHeight / 2;
+      const yearsCenterY = yearsInner
+        ? actionsRowHeight + yearsInner.offsetTop + yearsInner.offsetHeight / 2
+        : actionsRowHeight + yearsRowHeight / 2;
+      const maxYearPush = Math.max(0, yearsCenterY - actionsCenterY);
+      const pushSpan = Math.max(1, expandedHeight - actionsRowHeight);
+
+      const actionsClearance =
+        actionsWidth > 0 ? Math.ceil(actionsWidth + 16) : 0;
+      const buttonsWidth =
+        yearsRow.querySelector('ul')?.scrollWidth ??
+        yearsInner?.scrollWidth ??
+        0;
+      const needsDynamicClearance =
+        actionsClearance > 0 &&
+        yearsRow.clientWidth - actionsClearance < buttonsWidth;
+
+      if (!needsDynamicClearance && prevPaddingRight !== '') {
+        yearsRow.style.paddingRight = '';
+        prevPaddingRight = '';
+      }
+
+      metrics = {
+        actionsRowHeight,
+        pushSpan,
+        maxYearPush,
+        actionsClearance,
+        needsDynamicClearance,
+        listDocTop,
+      };
+    };
+
+    const applyScroll = () => {
+      const scrollY = Math.max(window.scrollY, 0);
+
+      if (!viewportMetrics.isDesktop) {
+        setIsMobileCollapsed((prev) => {
+          if (!prev && scrollY >= WINDOW_COLLAPSE_SCROLL) return true;
+          if (prev && scrollY <= WINDOW_EXPAND_SCROLL) return false;
+          return prev;
+        });
+      } else if (isTotal) {
+        if (!leftFitsViewport) {
+          setIsLeftCollapsed(false);
+        } else {
+          setIsLeftCollapsed((prev) => {
             if (!prev && scrollY >= WINDOW_COLLAPSE_SCROLL) return true;
             if (prev && scrollY <= WINDOW_EXPAND_SCROLL) return false;
             return prev;
           });
-        } else if (isTotal) {
-          if (!leftFitsViewport) {
-            setIsLeftCollapsed(false);
-          } else {
-            setIsLeftCollapsed((prev) => {
-              if (!prev && scrollY >= WINDOW_COLLAPSE_SCROLL) return true;
-              if (prev && scrollY <= WINDOW_EXPAND_SCROLL) return false;
-              return prev;
-            });
-          }
         }
+      }
 
-        const rightBar = rightBarRef.current;
-        const actionsRow = rightActionsRowRef.current;
-        const actionsInner = rightActionsInnerRef.current;
-        const yearsRow = rightYearsRowRef.current;
-        const yearsInner = rightYearsInnerRef.current;
-        const listEl = runListRef.current;
-        if (!rightBar || !actionsRow || !yearsRow) return;
+      const rightBar = rightBarRef.current;
+      const yearsRow = rightYearsRowRef.current;
+      if (!rightBar || !yearsRow || !metrics) return;
 
-        if (!viewportMetrics.isDesktop || !listEl) {
-          rightBar.style.transform = '';
-          rightBar.style.pointerEvents = '';
-          yearsRow.style.transform = '';
-          yearsRow.style.paddingRight = '';
-          return;
+      const {
+        actionsRowHeight,
+        pushSpan,
+        maxYearPush,
+        actionsClearance,
+        needsDynamicClearance,
+        listDocTop,
+      } = metrics;
+      const pushProgress = Math.min(1, Math.max(0, scrollY / pushSpan));
+      const yearShift = -maxYearPush * pushProgress;
+
+      const listTop = listDocTop - scrollY;
+      const barRelease =
+        listTop >= actionsRowHeight
+          ? 0
+          : Math.max(-(actionsRowHeight + 8), listTop - actionsRowHeight);
+
+      if (needsDynamicClearance) {
+        const nextPaddingRight =
+          pushProgress >= 0.4 ? `${actionsClearance}px` : '';
+        if (nextPaddingRight !== prevPaddingRight) {
+          yearsRow.style.paddingRight = nextPaddingRight;
+          prevPaddingRight = nextPaddingRight;
         }
+      }
 
-        const actionsRowHeight = actionsRow.offsetHeight;
-        const expandedHeight = actionsRowHeight + yearsRow.offsetHeight;
-        const actionsWidth = actionsInner?.getBoundingClientRect().width ?? 0;
+      const nextYearTransform =
+        yearShift === 0 ? '' : `translate3d(0, ${yearShift}px, 0)`;
+      if (nextYearTransform !== prevYearTransform) {
+        yearsRow.style.transform = nextYearTransform;
+        prevYearTransform = nextYearTransform;
+      }
 
-        // Compute exact vertical shift to align Year buttons center with NavActions center
-        const actionsCenterY = actionsInner
-          ? actionsInner.offsetTop + actionsInner.offsetHeight / 2
-          : actionsRowHeight / 2;
-        const yearsCenterY = yearsInner
-          ? actionsRowHeight +
-            yearsInner.offsetTop +
-            yearsInner.offsetHeight / 2
-          : actionsRowHeight + yearsRow.offsetHeight / 2;
-        const maxYearPush = Math.max(0, yearsCenterY - actionsCenterY);
+      const nextBarTransform =
+        barRelease === 0 ? '' : `translate3d(0, ${barRelease}px, 0)`;
+      if (nextBarTransform !== prevBarTransform) {
+        rightBar.style.transform = nextBarTransform;
+        prevBarTransform = nextBarTransform;
+      }
 
-        const pushSpan = Math.max(1, expandedHeight - actionsRowHeight);
-        const pushProgress = Math.min(1, Math.max(0, scrollY / pushSpan));
-        const yearShift = -maxYearPush * pushProgress;
+      const nextPointerEvents =
+        barRelease <= -(actionsRowHeight - 4) ? 'none' : 'auto';
+      if (nextPointerEvents !== prevPointerEvents) {
+        rightBar.style.pointerEvents = nextPointerEvents;
+        prevPointerEvents = nextPointerEvents;
+      }
+    };
 
-        yearsRow.style.transform =
-          yearShift === 0 ? '' : `translate3d(0, ${yearShift}px, 0)`;
-        yearsRow.style.paddingRight =
-          pushProgress > 0
-            ? `${Math.ceil(actionsWidth + 16) * pushProgress}px`
-            : '';
-
-        const listTop = listEl.getBoundingClientRect().top;
-        const barRelease =
-          listTop >= actionsRowHeight
-            ? 0
-            : Math.max(-(actionsRowHeight + 8), listTop - actionsRowHeight);
-
-        rightBar.style.transform =
-          barRelease === 0 ? '' : `translate3d(0, ${barRelease}px, 0)`;
-        rightBar.style.pointerEvents =
-          barRelease <= -(actionsRowHeight - 4) ? 'none' : 'auto';
+    const scheduleScroll = () => {
+      if (scrollFrame !== null) return;
+      scrollFrame = window.requestAnimationFrame(() => {
+        scrollFrame = null;
+        applyScroll();
       });
     };
 
-    syncScroll();
-    window.addEventListener('scroll', syncScroll, { passive: true });
-    window.addEventListener('resize', syncScroll, { passive: true });
+    const scheduleMeasure = () => {
+      if (resizeFrame !== null) return;
+      resizeFrame = window.requestAnimationFrame(() => {
+        resizeFrame = null;
+        measureMetrics();
+        applyScroll();
+      });
+    };
+
+    measureMetrics();
+    applyScroll();
+
+    const observer = new ResizeObserver(scheduleMeasure);
+    if (rightActionsInnerRef.current) {
+      observer.observe(rightActionsInnerRef.current);
+    }
+    if (rightYearsRowRef.current) {
+      observer.observe(rightYearsRowRef.current);
+    }
+    if (mapStageRef.current) {
+      observer.observe(mapStageRef.current);
+    }
+    if (runListRef.current) {
+      observer.observe(runListRef.current);
+    }
+
+    window.addEventListener('scroll', scheduleScroll, { passive: true });
+    window.addEventListener('resize', scheduleMeasure, { passive: true });
     return () => {
-      window.removeEventListener('scroll', syncScroll);
-      window.removeEventListener('resize', syncScroll);
-      if (frame !== null) window.cancelAnimationFrame(frame);
+      observer.disconnect();
+      window.removeEventListener('scroll', scheduleScroll);
+      window.removeEventListener('resize', scheduleMeasure);
+      if (scrollFrame !== null) window.cancelAnimationFrame(scrollFrame);
+      if (resizeFrame !== null) window.cancelAnimationFrame(resizeFrame);
     };
   }, [
     isTotal,
@@ -549,51 +756,137 @@ const Index = () => {
     year,
     runs.length,
     language,
+    hasReturnBar,
   ]);
+
+  // Cache [data-stat-year] section offsets once on layout/resize so sidebar scroll
+  // runs zero querySelectorAll / getBoundingClientRect calls.
+  useLayoutEffect(() => {
+    const container = yearScrollRegionRef.current;
+    if (!container || isTotal || showLocationStat) {
+      yearStatOffsetsRef.current = {
+        items: [],
+        clientHeight: 0,
+        maxScrollTop: 0,
+      };
+      return;
+    }
+
+    let rafId: number | null = null;
+    let lastClientWidth = -1;
+    let lastScrollHeight = -1;
+
+    const measureOffsets = (forceItems: boolean) => {
+      const clientWidth = container.clientWidth;
+      const clientHeight = container.clientHeight;
+      const scrollHeight = container.scrollHeight;
+
+      yearStatOffsetsRef.current.clientHeight = clientHeight;
+      yearStatOffsetsRef.current.maxScrollTop = Math.max(
+        0,
+        scrollHeight - clientHeight
+      );
+
+      if (
+        !forceItems &&
+        clientWidth === lastClientWidth &&
+        scrollHeight === lastScrollHeight
+      ) {
+        return;
+      }
+
+      lastClientWidth = clientWidth;
+      lastScrollHeight = scrollHeight;
+
+      const containerRect = container.getBoundingClientRect();
+      const baseScrollTop = container.scrollTop;
+      const items = Array.from(
+        container.querySelectorAll<HTMLElement>('[data-stat-year]')
+      )
+        .map((el) => ({
+          year: el.dataset.statYear ?? '',
+          top:
+            el.getBoundingClientRect().top - containerRect.top + baseScrollTop,
+        }))
+        .filter((item) => item.year.length > 0);
+      yearStatOffsetsRef.current.items = items;
+    };
+
+    const scheduleMeasure = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        measureOffsets(false);
+      });
+    };
+
+    measureOffsets(true);
+    const observer = new ResizeObserver(scheduleMeasure);
+    observer.observe(container);
+    return () => {
+      observer.disconnect();
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
+  }, [isTotal, showLocationStat, year, language, viewportMetrics.isDesktop]);
+
+  useEffect(() => {
+    return () => {
+      if (yearScrollRafRef.current !== null) {
+        window.cancelAnimationFrame(yearScrollRafRef.current);
+      }
+    };
+  }, []);
 
   const handleYearRegionScroll = useCallback(
     (event: UIEvent<HTMLDivElement>) => {
       const container = event.currentTarget;
-      const scrollTop = container.scrollTop;
+      if (yearScrollRafRef.current !== null) return;
 
-      if (lockLeftCollapsedRef.current && scrollTop > LEFT_EXPAND_SCROLL) {
-        lockLeftCollapsedRef.current = false;
-      }
+      yearScrollRafRef.current = window.requestAnimationFrame(() => {
+        yearScrollRafRef.current = null;
+        const scrollTop = container.scrollTop;
 
-      setIsLeftCollapsed((prev) => {
-        if (!prev && scrollTop >= LEFT_COLLAPSE_SCROLL) return true;
-        if (
-          prev &&
-          !lockLeftCollapsedRef.current &&
-          scrollTop <= LEFT_EXPAND_SCROLL
-        ) {
-          return false;
+        if (lockLeftCollapsedRef.current && scrollTop > LEFT_EXPAND_SCROLL) {
+          lockLeftCollapsedRef.current = false;
         }
-        return prev;
+
+        setIsLeftCollapsed((prev) => {
+          if (!prev && scrollTop >= LEFT_COLLAPSE_SCROLL) return true;
+          if (
+            prev &&
+            !lockLeftCollapsedRef.current &&
+            scrollTop <= LEFT_EXPAND_SCROLL
+          ) {
+            return false;
+          }
+          return prev;
+        });
+
+        if (showLocationStat) return;
+
+        const { items, clientHeight, maxScrollTop } =
+          yearStatOffsetsRef.current;
+        if (items.length === 0) return;
+
+        const switchY = scrollTop + Math.min(64, clientHeight * 0.15);
+        const isAtBottom = maxScrollTop - scrollTop <= 1;
+        let visibleYear = isAtBottom
+          ? items[items.length - 1].year
+          : items[0].year;
+
+        if (!isAtBottom) {
+          for (const item of items) {
+            if (item.top > switchY) break;
+            visibleYear = item.year;
+          }
+        }
+
+        if (visibleYear) {
+          setVisibleStatYear((prev) =>
+            prev === visibleYear ? prev : visibleYear
+          );
+        }
       });
-
-      if (showLocationStat) return;
-
-      const containerTop = container.getBoundingClientRect().top;
-      const switchLine =
-        containerTop + Math.min(64, container.clientHeight * 0.15);
-      const yearElements = Array.from(
-        container.querySelectorAll<HTMLElement>('[data-stat-year]')
-      );
-      const isAtBottom =
-        container.scrollHeight - scrollTop - container.clientHeight <= 1;
-      let visibleYear = isAtBottom
-        ? yearElements.at(-1)?.dataset.statYear
-        : yearElements[0]?.dataset.statYear;
-
-      if (!isAtBottom) {
-        for (const element of yearElements) {
-          if (element.getBoundingClientRect().top > switchLine) break;
-          visibleYear = element.dataset.statYear;
-        }
-      }
-
-      if (visibleYear) setVisibleStatYear(visibleYear);
     },
     [showLocationStat]
   );
@@ -690,8 +983,22 @@ const Index = () => {
         setSingleRunId(null);
       }
 
-      // Create geoData for selected runs and calculate adaptive bounds
-      const nextSelectedGeoData = geoJsonForRuns(selectedRuns);
+      // Single run uses full-precision GPS points for animation & detail;
+      // multi-run selections reuse pre-built simplified Features in O(|selectedRuns|).
+      const nextSelectedGeoData =
+        runIds.length === 1
+          ? geoJsonForRuns([selectedRuns[0]])
+          : {
+              type: 'FeatureCollection' as const,
+              features: selectedRuns.reduce<typeof allGeoData.features>(
+                (acc, run) => {
+                  const existing = allFeatureById.get(run.run_id);
+                  if (existing) acc.push(existing);
+                  return acc;
+                },
+                []
+              ),
+            };
       const selectedBounds = getBoundsForGeoData(
         nextSelectedGeoData,
         mapViewportSize,
@@ -705,44 +1012,40 @@ const Index = () => {
         setAnimationTrigger((prev) => prev + 1);
       }
 
-      // Update view state
-      setViewState({
-        ...selectedBounds,
-      });
+      setCameraOverride(selectedBounds);
+      setCameraVersion((v) => v + 1);
       setCustomTitle(titleForShow(lastRun));
     },
-    [mapFitMode, mapViewportSize, runs, tableRuns]
+    [allFeatureById, mapFitMode, mapViewportSize, runs, tableRuns]
   );
 
-  const handleFitBounds = useCallback(() => {
-    if (singleRunId !== null) {
-      setViewState(
-        getBoundsForGeoData(displayedGeoData, mapViewportSize, 'all')
-      );
-      return;
-    }
-
-    const isMovedAway =
-      Math.abs((viewState.zoom ?? 0) - (bounds.zoom ?? 0)) > 0.35 ||
-      Math.abs((viewState.longitude ?? 0) - (bounds.longitude ?? 0)) > 0.02 ||
-      Math.abs((viewState.latitude ?? 0) - (bounds.latitude ?? 0)) > 0.02;
-
-    if (isMovedAway || !hasMapOutliers) {
-      setViewState({ ...bounds });
-      return;
-    }
-
+  const handleToggleMapScope = useCallback(() => {
+    setCameraOverride(null);
     setMapFitMode((prev) => (prev === 'cluster' ? 'all' : 'cluster'));
-  }, [
-    displayedGeoData,
-    bounds,
-    hasMapOutliers,
-    mapViewportSize,
-    singleRunId,
-    viewState.latitude,
-    viewState.longitude,
-    viewState.zoom,
-  ]);
+  }, []);
+
+  const scopeToggleLabel =
+    hasMapOutliers && singleRunId === null
+      ? mapFitMode === 'cluster'
+        ? labels.isChinese
+          ? `查看全部（+${mapOutlierCount} 跨城）`
+          : `Show all (+${mapOutlierCount})`
+        : labels.isChinese
+          ? '回到主区域'
+          : 'Focus main area'
+      : undefined;
+
+  const scopeToggleTitle =
+    hasMapOutliers && singleRunId === null
+      ? mapFitMode === 'cluster'
+        ? labels.fitMapAllTitle
+        : labels.fitMapClusterTitle
+      : undefined;
+
+  const scopeExpandLabel = labels.isChinese
+    ? `展开视野切换（含 ${mapOutlierCount} 条跨城轨迹）`
+    : `Expand view toggle (${mapOutlierCount} distant routes)`;
+  const scopeCollapseLabel = labels.isChinese ? '收起' : 'Collapse';
 
   // Auto locate activity when singleRunId is set and activities are loaded
   useEffect(() => {
@@ -777,20 +1080,11 @@ const Index = () => {
     }
   }, [runs, singleRunId, locateActivity]);
 
-  // Update bounds when geoData / viewport size / fit mode changes
-  useEffect(() => {
-    if (singleRunId === null) {
-      setViewState((prev) => ({
-        ...prev,
-        ...bounds,
-      }));
-    }
-  }, [bounds, singleRunId]);
-
   // Clear single/subset selection override whenever filter returns to overview
   useEffect(() => {
     if (singleRunId === null) {
       setSelectedGeoData(null);
+      setCameraOverride(null);
     }
   }, [runs, singleRunId]);
 
@@ -922,33 +1216,35 @@ const Index = () => {
 
   return (
     <Layout flushBottom hideHeader>
-      {/* Mobile collapsible sticky header */}
-      <header
-        data-collapsed={isMobileCollapsed}
-        className={`${styles.mobileHeader} ${isMobileCollapsed ? styles.mobileHeaderCollapsed : ''} lg:hidden`}
-      >
-        <div className={styles.mobileTopGrid}>
-          <div className={styles.mobileLogo}>
-            <Link to={siteUrl} className={styles.mobileLogoLink}>
-              <picture>
-                <img className={styles.mobileLogoImg} alt="logo" src={logo} />
-              </picture>
-            </Link>
+      {/* Mobile collapsible sticky header (only mounted on non-desktop to avoid duplicate observers) */}
+      {!viewportMetrics.isDesktop && (
+        <header
+          data-collapsed={isMobileCollapsed}
+          className={`${styles.mobileHeader} ${isMobileCollapsed ? styles.mobileHeaderCollapsed : ''} lg:hidden`}
+        >
+          <div className={styles.mobileTopGrid}>
+            <div className={styles.mobileLogo}>
+              <Link to={siteUrl} className={styles.mobileLogoLink}>
+                <picture>
+                  <img className={styles.mobileLogoImg} alt="logo" src={logo} />
+                </picture>
+              </Link>
+            </div>
+            <h1 className={styles.mobileTitle}>
+              <Link to={siteUrl} className={styles.leftBrandTitleLink}>
+                {siteTitle}
+              </Link>
+            </h1>
+            <div className={styles.mobileActions}>
+              <NavActions />
+            </div>
           </div>
-          <h1 className={styles.mobileTitle}>
-            <Link to={siteUrl} className={styles.leftBrandTitleLink}>
-              {siteTitle}
-            </Link>
-          </h1>
-          <div className={styles.mobileActions}>
-            <NavActions />
+          <div className={styles.mobileDesc}>{descriptionContent}</div>
+          <div className={styles.mobileYearsRow}>
+            <RunMapButtons changeYear={changeYear} selectedYear={year} />
           </div>
-        </div>
-        <div className={styles.mobileDesc}>{descriptionContent}</div>
-        <div className={styles.mobileYearsRow}>
-          <RunMapButtons changeYear={changeYear} selectedYear={year} />
-        </div>
-      </header>
+        </header>
+      )}
 
       {/* Left 1/3 column */}
       <div
@@ -1017,51 +1313,63 @@ const Index = () => {
 
       {/* Right 2/3 column */}
       <div className="w-full lg:w-2/3" id="map-container">
-        {/* Desktop right sticky bar: Row 1 (NavActions) + Row 2 (Year buttons) */}
-        <div
-          ref={rightBarRef}
-          id="right-sticky-bar"
-          className={`${styles.rightStickyBar} hidden lg:block`}
-        >
-          <div ref={rightActionsRowRef} className={styles.rightActionsRow}>
-            <div
-              ref={rightActionsInnerRef}
-              className={styles.rightActionsInner}
-            >
-              <NavActions />
+        {/* Desktop right sticky bar (only mounted on desktop) */}
+        {viewportMetrics.isDesktop && (
+          <div
+            ref={rightBarRef}
+            id="right-sticky-bar"
+            className={`${styles.rightStickyBar} hidden lg:block`}
+          >
+            <div ref={rightActionsRowRef} className={styles.rightActionsRow}>
+              <div
+                ref={rightActionsInnerRef}
+                className={styles.rightActionsInner}
+              >
+                <NavActions />
+              </div>
+            </div>
+            <div ref={rightYearsRowRef} className={styles.rightYearsRow}>
+              <div ref={rightYearsInnerRef} className={styles.rightYearsInner}>
+                <RunMapButtons changeYear={changeYear} selectedYear={year} />
+              </div>
             </div>
           </div>
-          <div ref={rightYearsRowRef} className={styles.rightYearsRow}>
-            <div ref={rightYearsInnerRef} className={styles.rightYearsInner}>
-              <RunMapButtons changeYear={changeYear} selectedYear={year} />
-            </div>
-          </div>
-        </div>
+        )}
 
-        <div className={styles.mapStage}>
+        <div ref={mapStageRef} className={styles.mapStage}>
           <Suspense fallback={null}>
             <RunMap
-              title={title}
-              viewState={viewState}
+              targetViewState={targetViewState}
+              cameraVersion={cameraVersion}
               geoData={displayedGeoData}
-              setViewState={setViewState}
+              allGeoData={allGeoData}
+              activeYearFilter={activeYearFilter}
+              visibleRunIds={visibleRunIds}
+              hasOutliers={hasMapOutliers}
+              isSingleRunMode={singleRunId !== null}
               animationTrigger={animationTrigger}
               onViewportSizeChange={handleMapViewportSizeChange}
-              onFitBounds={handleFitBounds}
+              onBigMapChange={handleBigMapChange}
+              onToggleScope={
+                hasMapOutliers && singleRunId === null
+                  ? handleToggleMapScope
+                  : undefined
+              }
               fitBoundsTitle={fitBoundsTitle}
-              onReady={handleMapReady}
             />
           </Suspense>
-          {!isMapReady && (
-            <RouteHeatmapCanvas
-              title={title}
-              geoData={displayedGeoData}
-              viewState={viewState}
-              onViewportSizeChange={handleMapViewportSizeChange}
-              className={styles.mapPreviewCanvas}
-              titleClassName={styles.mapPreviewTitle}
-            />
-          )}
+          <MapTitleBar
+            title={title}
+            scopeToggleLabel={scopeToggleLabel}
+            scopeToggleTitle={scopeToggleTitle}
+            scopeExpandLabel={scopeExpandLabel}
+            scopeCollapseLabel={scopeCollapseLabel}
+            onToggleScope={
+              hasMapOutliers && singleRunId === null
+                ? handleToggleMapScope
+                : undefined
+            }
+          />
         </div>
         {returnToTotal && year !== TOTAL_FILTER_KEY && (
           <div className={styles.returnBar} data-return-to-total="true">

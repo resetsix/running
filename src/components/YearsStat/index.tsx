@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { memo, useMemo } from 'react';
 import YearStat from '@/components/YearStat';
 import useActivities from '@/hooks/useActivities';
 import { TOTAL_FILTER_KEY } from '@/utils/const';
@@ -48,4 +48,4 @@ const YearsStat = ({
   );
 };
 
-export default YearsStat;
+export default memo(YearsStat);
