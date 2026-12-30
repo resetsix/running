@@ -22,7 +22,6 @@ import {
   COUNTRY_FILL_COLOR,
   USE_DASH_LINE,
   LINE_OPACITY,
-  MAP_HEIGHT,
   PRIVACY_MODE,
   LIGHTS_ON,
   MAP_TILE_VENDOR,
@@ -32,6 +31,7 @@ import {
 import {
   Coordinate,
   IViewState,
+  MapViewportSize,
   geoJsonForMap,
   getMapStyle,
   isTouchDevice,
@@ -41,6 +41,7 @@ import RunMarker from './RunMarker';
 import styles from './style.module.css';
 import { FeatureCollection } from 'geojson';
 import './mapbox.css';
+import FitBoundsControl from '@/components/RunMap/FitBoundsControl';
 import LightsControl from '@/components/RunMap/LightsControl';
 import { useMapTheme, useThemeChangeCounter } from '@/hooks/useTheme';
 
@@ -53,6 +54,12 @@ type MapStyleSource = {
 };
 type MapStyleWithSources = {
   sources?: Record<string, MapStyleSource>;
+};
+
+const PRIVACY_EMPTY_STYLE = {
+  version: 8 as const,
+  sources: {},
+  layers: [],
 };
 
 const lineCoordinates = (geoData: FeatureCollection): Coordinate[] => {
@@ -85,6 +92,9 @@ interface IRunMapProps {
   setViewState: (_viewState: IViewState) => void;
   geoData: FeatureCollection;
   animationTrigger?: number; // Optional trigger to force animation replay
+  onViewportSizeChange?: (_size: MapViewportSize) => void;
+  onFitBounds?: () => void;
+  fitBoundsTitle?: string;
 }
 
 const RunMap = ({
@@ -93,10 +103,14 @@ const RunMap = ({
   setViewState,
   geoData,
   animationTrigger,
+  onViewportSizeChange,
+  onFitBounds,
+  fitBoundsTitle = 'Fit route bounds',
 }: IRunMapProps) => {
   const { language } = useLanguage();
   const isChinese = language === 'zh-CN';
   const { allCountries, allProvinces } = useActivities();
+  const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapRef>(null);
   const [lights, setLights] = useState(PRIVACY_MODE ? false : LIGHTS_ON);
   // layers that should remain visible when lights are off
@@ -118,9 +132,13 @@ const RunMap = ({
     [themeChangeCounter]
   );
 
-  // Generate map style based on current theme
+  // Generate map style based on current theme; in PRIVACY_MODE use an empty
+  // blank style so detailed basemap buildings/roads never appear at any zoom.
   const mapStyle = useMemo(
-    () => getMapStyle(MAP_TILE_VENDOR, currentMapTheme, MAP_TILE_ACCESS_TOKEN),
+    () =>
+      PRIVACY_MODE
+        ? PRIVACY_EMPTY_STYLE
+        : getMapStyle(MAP_TILE_VENDOR, currentMapTheme, MAP_TILE_ACCESS_TOKEN),
     [currentMapTheme]
   );
 
@@ -132,6 +150,9 @@ const RunMap = ({
 
   // Update map when theme changes
   useEffect(() => {
+    if (PRIVACY_MODE) {
+      return;
+    }
     if (mapRef.current) {
       const map = mapRef.current.getMap();
 
@@ -243,7 +264,9 @@ const RunMap = ({
    * @param lights - Whether lights are on or off
    */
   function switchLayerVisibility(map: MapInstance, lights: boolean) {
+    if (PRIVACY_MODE) return;
     const styleJson = map.getStyle();
+    if (!styleJson?.layers) return;
     styleJson.layers.forEach((it: { id: string }) => {
       if (!keepWhenLightsOff.includes(it.id)) {
         if (lights) map.setLayoutProperty(it.id, 'visibility', 'visible');
@@ -396,11 +419,31 @@ const RunMap = ({
   const style: React.CSSProperties = useMemo(
     () => ({
       width: '100%',
-      height: MAP_HEIGHT,
+      height: '100%',
       maxWidth: '100%', // Prevent overflow on mobile
     }),
     []
   );
+
+  useEffect(() => {
+    const container = mapContainerRef.current;
+    if (!container) return;
+
+    const reportSize = () => {
+      const rect = container.getBoundingClientRect();
+      const width = Math.round(rect.width);
+      const height = Math.round(rect.height);
+      if (width > 0 && height > 0) {
+        onViewportSizeChange?.({ width, height });
+        mapRef.current?.getMap().resize();
+      }
+    };
+
+    reportSize();
+    const observer = new ResizeObserver(reportSize);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [onViewportSizeChange]);
 
   const fullscreenButton: React.CSSProperties = useMemo(
     () => ({
@@ -478,135 +521,150 @@ const RunMap = ({
   }, [isSingleRun, startRouteAnimation]);
 
   return (
-    <Map
-      {...viewState}
-      onMove={onMove}
-      onClick={handleMapClick}
-      style={style}
-      mapStyle={mapStyle}
-      ref={mapRefCallback}
-      scrollZoom={false}
-      cooperativeGestures={isTouchDevice()}
-      mapboxAccessToken={mapboxAccessToken}
-    >
-      {mapError && (
-        <div className={styles.mapErrorNotification}>
-          <span>⚠️ {mapError}</span>
-          <button onClick={() => window.location.reload()}>Reload Page</button>
-          <a
-            href="https://github.com/yihong0618/running_page#map-tiles-customization"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Troubleshooting Guide
-          </a>
-        </div>
-      )}
-      <Source id="data" type="geojson" data={combinedGeoData}>
-        <Layer
-          id="province"
-          type="fill"
-          paint={{
-            'fill-color': PROVINCE_FILL_COLOR,
-          }}
-          filter={filterProvinces}
-        />
-        <Layer
-          id="countries"
-          type="fill"
-          paint={{
-            'fill-color': COUNTRY_FILL_COLOR,
-            // in China, fill a bit lighter while already filled provinces
-            'fill-opacity': ['case', ['==', ['get', 'name'], '中国'], 0.1, 0.5],
-          }}
-          filter={filterCountries}
-        />
-        <Layer
-          id="runs2"
-          type="line"
-          paint={{
-            'line-color': ['get', 'color'],
-            'line-width': isBigMap && lights ? 1 : 2,
-            'line-dasharray': dash,
-            'line-opacity':
-              isSingleRun || isBigMap || !lights ? 1 : LINE_OPACITY,
-            'line-blur': 1,
-          }}
-          layout={{
-            'line-join': 'round',
-            'line-cap': 'round',
-          }}
-          filter={['!=', ['get', 'indoor'], true]}
-        />
-        <Layer
-          id="runs2-indoor"
-          type="line"
-          paint={{
-            'line-color': ['get', 'color'],
-            'line-width': isBigMap && lights ? 1 : 2,
-            'line-dasharray': [4, 3],
-            'line-opacity':
-              isSingleRun || isBigMap || !lights ? 0.6 : LINE_OPACITY * 0.6,
-            'line-blur': 1,
-          }}
-          layout={{
-            'line-join': 'round',
-            'line-cap': 'round',
-          }}
-          filter={['==', ['get', 'indoor'], true]}
-        />
-      </Source>
-      {isSingleRun && animatedPoints.length > 0 && (
-        <Source
-          id="animated-run"
-          type="geojson"
-          data={{
-            type: 'FeatureCollection',
-            features: [
-              {
-                type: 'Feature',
-                properties: { color: singleRunColor },
-                geometry: {
-                  type: 'LineString',
-                  coordinates: animatedPoints,
-                },
-              },
-            ],
-          }}
-        >
+    <div ref={mapContainerRef} className={styles.mapContainer}>
+      <Map
+        {...viewState}
+        onMove={onMove}
+        onClick={handleMapClick}
+        style={style}
+        mapStyle={mapStyle}
+        ref={mapRefCallback}
+        attributionControl={false}
+        scrollZoom={false}
+        cooperativeGestures={isTouchDevice()}
+        mapboxAccessToken={mapboxAccessToken}
+      >
+        {mapError && (
+          <div className={styles.mapErrorNotification}>
+            <span>⚠️ {mapError}</span>
+            <button onClick={() => window.location.reload()}>
+              Reload Page
+            </button>
+            <a
+              href="https://github.com/yihong0618/running_page#map-tiles-customization"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Troubleshooting Guide
+            </a>
+          </div>
+        )}
+        <Source id="data" type="geojson" data={combinedGeoData}>
           <Layer
-            id="animated-run"
+            id="province"
+            type="fill"
+            paint={{
+              'fill-color': PROVINCE_FILL_COLOR,
+            }}
+            filter={filterProvinces}
+          />
+          <Layer
+            id="countries"
+            type="fill"
+            paint={{
+              'fill-color': COUNTRY_FILL_COLOR,
+              // in China, fill a bit lighter while already filled provinces
+              'fill-opacity': [
+                'case',
+                ['==', ['get', 'name'], '中国'],
+                0.1,
+                0.5,
+              ],
+            }}
+            filter={filterCountries}
+          />
+          <Layer
+            id="runs2"
             type="line"
             paint={{
               'line-color': ['get', 'color'],
-              'line-width': isIndoorRun ? 2 : 3,
-              'line-opacity': 1,
-              'line-dasharray': isIndoorRun ? [4, 3] : [2, 0],
+              'line-width': isBigMap && lights ? 1 : 2,
+              'line-dasharray': dash,
+              'line-opacity':
+                isSingleRun || isBigMap || !lights ? 1 : LINE_OPACITY,
+              'line-blur': 1,
             }}
             layout={{
               'line-join': 'round',
               'line-cap': 'round',
             }}
+            filter={['!=', ['get', 'indoor'], true]}
+          />
+          <Layer
+            id="runs2-indoor"
+            type="line"
+            paint={{
+              'line-color': ['get', 'color'],
+              'line-width': isBigMap && lights ? 1 : 2,
+              'line-dasharray': [4, 3],
+              'line-opacity':
+                isSingleRun || isBigMap || !lights ? 0.6 : LINE_OPACITY * 0.6,
+              'line-blur': 1,
+            }}
+            layout={{
+              'line-join': 'round',
+              'line-cap': 'round',
+            }}
+            filter={['==', ['get', 'indoor'], true]}
           />
         </Source>
-      )}
-      {isSingleRun && (
-        <RunMarker
-          startLat={startLat}
-          startLon={startLon}
-          endLat={endLat}
-          endLon={endLon}
+        {isSingleRun && animatedPoints.length > 0 && (
+          <Source
+            id="animated-run"
+            type="geojson"
+            data={{
+              type: 'FeatureCollection',
+              features: [
+                {
+                  type: 'Feature',
+                  properties: { color: singleRunColor },
+                  geometry: {
+                    type: 'LineString',
+                    coordinates: animatedPoints,
+                  },
+                },
+              ],
+            }}
+          >
+            <Layer
+              id="animated-run"
+              type="line"
+              paint={{
+                'line-color': ['get', 'color'],
+                'line-width': isIndoorRun ? 2 : 3,
+                'line-opacity': 1,
+                'line-dasharray': isIndoorRun ? [4, 3] : [2, 0],
+              }}
+              layout={{
+                'line-join': 'round',
+                'line-cap': 'round',
+              }}
+            />
+          </Source>
+        )}
+        {isSingleRun && (
+          <RunMarker
+            startLat={startLat}
+            startLon={startLon}
+            endLat={endLat}
+            endLon={endLon}
+          />
+        )}
+        <span className={styles.runTitle}>{title}</span>
+        <FullscreenControl style={fullscreenButton} />
+        {!PRIVACY_MODE && (
+          <LightsControl setLights={setLights} lights={lights} />
+        )}
+        {onFitBounds && (
+          <FitBoundsControl onFit={onFitBounds} title={fitBoundsTitle} />
+        )}
+        <NavigationControl
+          showCompass={false}
+          position={'bottom-right'}
+          style={{ opacity: 0.3 }}
         />
-      )}
-      <span className={styles.runTitle}>{title}</span>
-      <FullscreenControl style={fullscreenButton} />
-      {!PRIVACY_MODE && <LightsControl setLights={setLights} lights={lights} />}
-      <NavigationControl
-        showCompass={false}
-        position={'bottom-right'}
-        style={{ opacity: 0.3 }}
-      />
-    </Map>
+      </Map>
+    </div>
   );
 };
 

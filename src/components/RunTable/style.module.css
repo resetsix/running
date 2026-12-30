@@ -88,6 +88,11 @@
 
 .selected {
   color: var(--color-primary);
+  background-color: var(--color-run-row-hover-background);
+
+  .runDate {
+    color: var(--color-primary);
+  }
 }
 
 .tableContainer {

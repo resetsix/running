@@ -7,15 +7,20 @@ import {
   useMemo,
   useCallback,
   useRef,
+  type CSSProperties,
   type UIEvent,
+  type WheelEvent,
 } from 'react';
+import { Link } from 'react-router-dom';
 import { Analytics } from '@vercel/analytics/react';
+import BackIcon from '@/components/BackIcon';
+import { NavActions } from '@/components/Header';
 import Layout from '@/components/Layout';
 import LocationStat from '@/components/LocationStat';
 import RunMap from '@/components/RunMap';
 import RunMapButtons from '@/components/RunMap/RunMapButtons';
 import RunTable from '@/components/RunTable';
-import SVGStat, { preloadTotalStats } from '@/components/SVGStat';
+import SVGStat, { type SvgSelectSource } from '@/components/SVGStat';
 import YearsStat from '@/components/YearsStat';
 import useActivities from '@/hooks/useActivities';
 import { useLanguage } from '@/hooks/useLanguage';
@@ -26,11 +31,14 @@ import { TOTAL_FILTER_KEY } from '@/utils/const';
 import {
   Activity,
   IViewState,
+  MapFitMode,
+  MapViewportSize,
   filterAndSortRuns,
   filterCityRuns,
   filterTitleRuns,
   filterYearRuns,
   geoJsonForRuns,
+  getAdaptiveRouteViewState,
   getBoundsForGeoData,
   getLocalizedRunTitle,
   sortDateFunc,
@@ -38,20 +46,42 @@ import {
   RunIds,
 } from '@/utils/utils';
 import { useThemeChangeCounter } from '@/hooks/useTheme';
+import styles from './index.module.css';
 
 type FilterType = 'year' | 'city' | 'period';
+
+type ReturnSourceType = 'day' | 'route' | 'city' | 'period';
+
+type ReturnToTotalContext = {
+  scrollY: number;
+  summaryLabel: string;
+  sourceType: ReturnSourceType;
+  sourceKey: string;
+};
+
+type ReturnFlashTarget = {
+  type: ReturnSourceType;
+  key: string;
+  nonce: number;
+};
+
+const LEFT_COLLAPSE_SCROLL = 96;
+const LEFT_EXPAND_SCROLL = 24;
+const WINDOW_COLLAPSE_SCROLL = 80;
+const WINDOW_EXPAND_SCROLL = 20;
+const TOTAL_STICKY_TOP_GAP = 24;
+const TOTAL_STICKY_BOTTOM_GAP = 16;
 
 const Index = () => {
   const labels = useLabels();
   const { language } = useLanguage();
-  const { siteTitle, siteUrl } = useSiteMetadata();
+  const { logo, siteTitle, siteUrl } = useSiteMetadata();
   const { activities, runningYears, latestActivityYear } = useActivities();
   const themeChangeCounter = useThemeChangeCounter();
   const [year, setYear] = useState(latestActivityYear);
   const [visibleStatYear, setVisibleStatYear] = useState(latestActivityYear);
   const [runIndex, setRunIndex] = useState(-1);
   const [customTitle, setCustomTitle] = useState('');
-  const [showFilterTitle, setShowFilterTitle] = useState(false);
   // Animation states for replacing intervalIdRef
   const [isAnimating, setIsAnimating] = useState(false);
   const [currentAnimationIndex, setCurrentAnimationIndex] = useState(0);
@@ -67,17 +97,98 @@ const Index = () => {
 
   // Animation trigger for single runs - increment this to force animation replay
   const [animationTrigger, setAnimationTrigger] = useState(0);
+  const [mapViewportSize, setMapViewportSize] = useState<MapViewportSize>({
+    width: 800,
+    height: 600,
+  });
+  const [mapFitMode, setMapFitMode] = useState<MapFitMode>('cluster');
 
-  const selectedRunIdRef = useRef<string | null>(null);
-  const selectedRunDateRef = useRef<string | null>(null);
   const runListRef = useRef<HTMLDivElement>(null);
+  const leftColumnRef = useRef<HTMLDivElement>(null);
+  const rightBarRef = useRef<HTMLDivElement>(null);
+  const rightActionsRowRef = useRef<HTMLDivElement>(null);
+  const rightActionsInnerRef = useRef<HTMLDivElement>(null);
+  const rightYearsRowRef = useRef<HTMLDivElement>(null);
+  const rightYearsInnerRef = useRef<HTMLDivElement>(null);
   const yearScrollRegionRef = useRef<HTMLDivElement>(null);
   const scrollToTopOnTotalRef = useRef(false);
+  const pendingRestoreScrollYRef = useRef<number | null>(null);
+  const lockLeftCollapsedRef = useRef(false);
   const [listScrollRequest, setListScrollRequest] = useState(0);
+  const [selectedSvgRunIds, setSelectedSvgRunIds] = useState<RunIds>([]);
+  const [jumpMaxDate, setJumpMaxDate] = useState<string | null>(null);
+  const [returnToTotal, setReturnToTotal] =
+    useState<ReturnToTotalContext | null>(null);
+  const [returnFlashTarget, setReturnFlashTarget] =
+    useState<ReturnFlashTarget | null>(null);
+  const [isLeftCollapsed, setIsLeftCollapsed] = useState(false);
+  const [isMobileCollapsed, setIsMobileCollapsed] = useState(false);
+  const [viewportMetrics, setViewportMetrics] = useState(() => ({
+    isDesktop: typeof window !== 'undefined' && window.innerWidth >= 1024,
+    height: typeof window !== 'undefined' ? window.innerHeight : 900,
+  }));
+  const [totalStickyTop, setTotalStickyTop] = useState(0);
+  const [leftFitsViewport, setLeftFitsViewport] = useState(false);
 
   useEffect(() => {
-    preloadTotalStats(language);
-  }, [language]);
+    const updateViewport = () => {
+      setViewportMetrics({
+        isDesktop: window.innerWidth >= 1024,
+        height: window.innerHeight,
+      });
+    };
+
+    updateViewport();
+    window.addEventListener('resize', updateViewport);
+    return () => window.removeEventListener('resize', updateViewport);
+  }, []);
+
+  // Compute a section-aligned sticky top offset for Total ("全部") view so the
+  // sticky viewport always starts cleanly at a complete section boundary without
+  // slicing numbers or text in half.
+  useLayoutEffect(() => {
+    const leftColumn = leftColumnRef.current;
+    if (!leftColumn || !viewportMetrics.isDesktop) return;
+
+    const computeTotalStickyTop = () => {
+      const columnHeight = Math.ceil(leftColumn.getBoundingClientRect().height);
+      const vh = viewportMetrics.height;
+      const fitsEntireColumn = columnHeight <= vh - TOTAL_STICKY_BOTTOM_GAP;
+      setLeftFitsViewport(fitsEntireColumn);
+
+      if (fitsEntireColumn) {
+        setTotalStickyTop(0);
+        return;
+      }
+
+      const columnRect = leftColumn.getBoundingClientRect();
+      const sections = Array.from(
+        leftColumn.querySelectorAll<HTMLElement>('[data-sticky-section]')
+      );
+      const maxVisibleHeight =
+        vh - TOTAL_STICKY_TOP_GAP - TOTAL_STICKY_BOTTOM_GAP;
+
+      for (const section of sections) {
+        const offsetWithinColumn = Math.round(
+          section.getBoundingClientRect().top - columnRect.top
+        );
+        const remainingHeight = columnHeight - offsetWithinColumn;
+        if (remainingHeight <= maxVisibleHeight) {
+          setTotalStickyTop(
+            Math.min(0, -(offsetWithinColumn - TOTAL_STICKY_TOP_GAP))
+          );
+          return;
+        }
+      }
+
+      setTotalStickyTop(Math.min(0, vh - columnHeight - TOTAL_STICKY_TOP_GAP));
+    };
+
+    computeTotalStickyTop();
+    const observer = new ResizeObserver(computeTotalStickyTop);
+    observer.observe(leftColumn);
+    return () => observer.disconnect();
+  }, [year, language, viewportMetrics.height, viewportMetrics.isDesktop]);
 
   // Parse URL hash on mount to check for run ID
   useEffect(() => {
@@ -120,14 +231,26 @@ const Index = () => {
     );
   }, [activities, currentFilter.item, currentFilter.func]);
 
+  // When jumping to a specific date/route from Total view, hide records newer
+  // than that date so the located run sits immediately at the top of RunTable
+  // right beneath the Mapbox map.
+  const tableRuns = useMemo(() => {
+    if (!jumpMaxDate) return runs;
+    return runs.filter(
+      (run) => run.start_date_local.slice(0, 10) <= jumpMaxDate
+    );
+  }, [jumpMaxDate, runs]);
+
   const geoData = useMemo(() => {
     return geoJsonForRuns(runs);
   }, [runs, themeChangeCounter]);
 
-  // for auto zoom
-  const bounds = useMemo(() => {
-    return getBoundsForGeoData(geoData);
-  }, [geoData]);
+  const adaptiveRouteView = useMemo(
+    () => getAdaptiveRouteViewState(geoData, mapViewportSize, mapFitMode),
+    [geoData, mapViewportSize, mapFitMode]
+  );
+  const bounds = adaptiveRouteView.viewState;
+  const hasMapOutliers = adaptiveRouteView.hasOutliers;
 
   const [viewState, setViewState] = useState<IViewState>(() => ({
     ...bounds,
@@ -180,16 +303,34 @@ const Index = () => {
   );
 
   const getMapTitle = useCallback(
-    (item: string, filterLabel: string) => {
+    (displayItem: string, type: FilterType, rawItem: string) => {
+      if (type === 'year' && rawItem === TOTAL_FILTER_KEY) {
+        return labels.isChinese
+          ? `${labels.totalLabel}${labels.runningHeatmapLabel}`
+          : `${labels.totalLabel} ${labels.runningHeatmapLabel}`;
+      }
       if (!labels.isChinese) {
-        return `${item} ${filterLabel} ${labels.runningHeatmapLabel}`;
+        const filterLabel =
+          type === 'city'
+            ? labels.cityFilterLabel
+            : type === 'period'
+              ? labels.periodFilterLabel
+              : labels.yearFilterLabel;
+        return `${displayItem} ${filterLabel} ${labels.runningHeatmapLabel}`;
       }
-      if (filterLabel === labels.yearFilterLabel) {
-        return `${item} 年${labels.runningHeatmapLabel}`;
+      if (type === 'year') {
+        return `${displayItem} 年${labels.runningHeatmapLabel}`;
       }
-      return `${item}${labels.runningHeatmapLabel}`;
+      return `${displayItem}${labels.runningHeatmapLabel}`;
     },
-    [labels.isChinese, labels.runningHeatmapLabel, labels.yearFilterLabel]
+    [
+      labels.cityFilterLabel,
+      labels.isChinese,
+      labels.periodFilterLabel,
+      labels.runningHeatmapLabel,
+      labels.totalLabel,
+      labels.yearFilterLabel,
+    ]
   );
 
   const changeByItem = useCallback(
@@ -198,13 +339,14 @@ const Index = () => {
       type: FilterType,
       func: (_run: Activity, _value: string) => boolean
     ) => {
-      // scrollToMap();
       if (type !== 'year') {
         setYear(latestActivityYear);
       }
       setCurrentFilter({ item, type, func });
+      setMapFitMode('cluster');
+      setSelectedSvgRunIds([]);
+      setJumpMaxDate(null);
       setRunIndex(-1);
-      setShowFilterTitle(true);
       setCustomTitle('');
       // Reset single run state when changing filters
       setSingleRunId(null);
@@ -217,18 +359,11 @@ const Index = () => {
 
   const changeYear = useCallback(
     (y: string) => {
+      setReturnToTotal(null);
+      pendingRestoreScrollYRef.current = null;
       const applyYearChange = () => {
-        // default year
         setYear(y);
-
-        if ((viewState.zoom ?? 0) > 3 && bounds) {
-          setViewState({
-            ...bounds,
-          });
-        }
-
         changeByItem(y, 'year', filterYearRuns);
-        // Stop current animation
         setIsAnimating(false);
       };
 
@@ -242,41 +377,239 @@ const Index = () => {
       scrollToTopOnTotalRef.current = false;
       applyYearChange();
     },
-    [viewState.zoom, bounds, changeByItem]
+    [changeByItem]
   );
 
   const changeCity = useCallback(
     (city: string) => {
+      if (isTotal) {
+        const displayCity = labels.cityNames[city] ?? city;
+        setReturnToTotal({
+          scrollY: window.scrollY,
+          summaryLabel: displayCity,
+          sourceType: 'city',
+          sourceKey: city,
+        });
+      }
       changeByItem(city, 'city', filterCityRuns);
       setListScrollRequest((request) => request + 1);
     },
-    [changeByItem]
+    [changeByItem, isTotal, labels.cityNames]
   );
 
   const changeTitle = useCallback(
     (title: string) => {
+      if (isTotal) {
+        setReturnToTotal({
+          scrollY: window.scrollY,
+          summaryLabel: getLocalizedRunTitle(title, labels),
+          sourceType: 'period',
+          sourceKey: title,
+        });
+      }
       changeByItem(title, 'period', filterTitleRuns);
       setListScrollRequest((request) => request + 1);
     },
-    [changeByItem]
+    [changeByItem, isTotal, labels]
   );
+
+  const handleReturnToTotal = useCallback(() => {
+    const targetScrollY = returnToTotal?.scrollY ?? 0;
+    const flashInfo = returnToTotal
+      ? {
+          type: returnToTotal.sourceType,
+          key: returnToTotal.sourceKey,
+          nonce: Date.now(),
+        }
+      : null;
+    setReturnToTotal(null);
+    setSelectedSvgRunIds([]);
+    setJumpMaxDate(null);
+    setSingleRunId(null);
+    setRunIndex(-1);
+    setCustomTitle('');
+    setMapFitMode('cluster');
+    setIsAnimating(false);
+    if (window.location.hash) {
+      window.history.pushState(null, '', window.location.pathname);
+    }
+    scrollToTopOnTotalRef.current = false;
+    pendingRestoreScrollYRef.current = targetScrollY;
+    setReturnFlashTarget(flashInfo);
+    startTransition(() => {
+      setYear(TOTAL_FILTER_KEY);
+      setCurrentFilter({
+        item: TOTAL_FILTER_KEY,
+        type: 'year',
+        func: filterYearRuns,
+      });
+    });
+  }, [returnToTotal]);
+
+  useEffect(() => {
+    if (!returnFlashTarget) return;
+    const timer = window.setTimeout(() => {
+      setReturnFlashTarget(null);
+    }, 2100);
+    return () => window.clearTimeout(timer);
+  }, [returnFlashTarget]);
 
   useLayoutEffect(() => {
     setVisibleStatYear(year);
+    if (year === TOTAL_FILTER_KEY) {
+      lockLeftCollapsedRef.current = false;
+      setIsLeftCollapsed(false);
+    } else if (isLeftCollapsed) {
+      // Keep the collapsed left header steady when switching years so the
+      // sidebar doesn't jump open; allow re-expanding on explicit upward scroll.
+      lockLeftCollapsedRef.current = true;
+    }
     if (yearScrollRegionRef.current) {
       yearScrollRegionRef.current.scrollTop = 0;
     }
-    if (year === TOTAL_FILTER_KEY && scrollToTopOnTotalRef.current) {
+    if (
+      year === TOTAL_FILTER_KEY &&
+      pendingRestoreScrollYRef.current !== null
+    ) {
+      const targetScrollY = pendingRestoreScrollYRef.current;
+      pendingRestoreScrollYRef.current = null;
+      window.requestAnimationFrame(() => {
+        window.scrollTo({ top: targetScrollY, behavior: 'auto' });
+      });
+    } else if (year === TOTAL_FILTER_KEY && scrollToTopOnTotalRef.current) {
       scrollToTopOnTotalRef.current = false;
       window.scrollTo({ top: 0, behavior: 'auto' });
     }
   }, [year]);
 
+  // Right sticky bar progressive 2-stage scroll interaction:
+  // 1) Map starts scrolling (scrollY: 0 -> pushSpan): the rising map smoothly
+  //    pushes Year buttons 1:1 upward into Row 1 alongside NavActions, then
+  //    keeps them docked together while the rest of the map scrolls past.
+  // 2) Map disappears (listTop < actionsRowHeight): the run list header &
+  //    latest run simultaneously push both NavActions and docked Year buttons
+  //    1:1 out of the top viewport (zero direction-threshold flicker).
+  useEffect(() => {
+    let frame: number | null = null;
+    const syncScroll = () => {
+      if (frame !== null) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = null;
+        const scrollY = Math.max(window.scrollY, 0);
+
+        if (!viewportMetrics.isDesktop) {
+          setIsMobileCollapsed((prev) => {
+            if (!prev && scrollY >= WINDOW_COLLAPSE_SCROLL) return true;
+            if (prev && scrollY <= WINDOW_EXPAND_SCROLL) return false;
+            return prev;
+          });
+        } else if (isTotal) {
+          if (!leftFitsViewport) {
+            setIsLeftCollapsed(false);
+          } else {
+            setIsLeftCollapsed((prev) => {
+              if (!prev && scrollY >= WINDOW_COLLAPSE_SCROLL) return true;
+              if (prev && scrollY <= WINDOW_EXPAND_SCROLL) return false;
+              return prev;
+            });
+          }
+        }
+
+        const rightBar = rightBarRef.current;
+        const actionsRow = rightActionsRowRef.current;
+        const actionsInner = rightActionsInnerRef.current;
+        const yearsRow = rightYearsRowRef.current;
+        const yearsInner = rightYearsInnerRef.current;
+        const listEl = runListRef.current;
+        if (!rightBar || !actionsRow || !yearsRow) return;
+
+        if (!viewportMetrics.isDesktop || !listEl) {
+          rightBar.style.transform = '';
+          rightBar.style.pointerEvents = '';
+          yearsRow.style.transform = '';
+          yearsRow.style.paddingRight = '';
+          return;
+        }
+
+        const actionsRowHeight = actionsRow.offsetHeight;
+        const expandedHeight = actionsRowHeight + yearsRow.offsetHeight;
+        const actionsWidth = actionsInner?.getBoundingClientRect().width ?? 0;
+
+        // Compute exact vertical shift to align Year buttons center with NavActions center
+        const actionsCenterY = actionsInner
+          ? actionsInner.offsetTop + actionsInner.offsetHeight / 2
+          : actionsRowHeight / 2;
+        const yearsCenterY = yearsInner
+          ? actionsRowHeight +
+            yearsInner.offsetTop +
+            yearsInner.offsetHeight / 2
+          : actionsRowHeight + yearsRow.offsetHeight / 2;
+        const maxYearPush = Math.max(0, yearsCenterY - actionsCenterY);
+
+        const pushSpan = Math.max(1, expandedHeight - actionsRowHeight);
+        const pushProgress = Math.min(1, Math.max(0, scrollY / pushSpan));
+        const yearShift = -maxYearPush * pushProgress;
+
+        yearsRow.style.transform =
+          yearShift === 0 ? '' : `translate3d(0, ${yearShift}px, 0)`;
+        yearsRow.style.paddingRight =
+          pushProgress > 0
+            ? `${Math.ceil(actionsWidth + 16) * pushProgress}px`
+            : '';
+
+        const listTop = listEl.getBoundingClientRect().top;
+        const barRelease =
+          listTop >= actionsRowHeight
+            ? 0
+            : Math.max(-(actionsRowHeight + 8), listTop - actionsRowHeight);
+
+        rightBar.style.transform =
+          barRelease === 0 ? '' : `translate3d(0, ${barRelease}px, 0)`;
+        rightBar.style.pointerEvents =
+          barRelease <= -(actionsRowHeight - 4) ? 'none' : 'auto';
+      });
+    };
+
+    syncScroll();
+    window.addEventListener('scroll', syncScroll, { passive: true });
+    window.addEventListener('resize', syncScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', syncScroll);
+      window.removeEventListener('resize', syncScroll);
+      if (frame !== null) window.cancelAnimationFrame(frame);
+    };
+  }, [
+    isTotal,
+    leftFitsViewport,
+    viewportMetrics.isDesktop,
+    year,
+    runs.length,
+    language,
+  ]);
+
   const handleYearRegionScroll = useCallback(
     (event: UIEvent<HTMLDivElement>) => {
+      const container = event.currentTarget;
+      const scrollTop = container.scrollTop;
+
+      if (lockLeftCollapsedRef.current && scrollTop > LEFT_EXPAND_SCROLL) {
+        lockLeftCollapsedRef.current = false;
+      }
+
+      setIsLeftCollapsed((prev) => {
+        if (!prev && scrollTop >= LEFT_COLLAPSE_SCROLL) return true;
+        if (
+          prev &&
+          !lockLeftCollapsedRef.current &&
+          scrollTop <= LEFT_EXPAND_SCROLL
+        ) {
+          return false;
+        }
+        return prev;
+      });
+
       if (showLocationStat) return;
 
-      const container = event.currentTarget;
       const containerTop = container.getBoundingClientRect().top;
       const switchLine =
         containerTop + Math.min(64, container.clientHeight * 0.15);
@@ -284,8 +617,7 @@ const Index = () => {
         container.querySelectorAll<HTMLElement>('[data-stat-year]')
       );
       const isAtBottom =
-        container.scrollHeight - container.scrollTop - container.clientHeight <=
-        1;
+        container.scrollHeight - scrollTop - container.clientHeight <= 1;
       let visibleYear = isAtBottom
         ? yearElements.at(-1)?.dataset.statYear
         : yearElements[0]?.dataset.statYear;
@@ -302,6 +634,21 @@ const Index = () => {
     [showLocationStat]
   );
 
+  const handleYearRegionWheel = useCallback(
+    (event: WheelEvent<HTMLDivElement>) => {
+      if (
+        isLeftCollapsed &&
+        lockLeftCollapsedRef.current &&
+        event.deltaY < 0 &&
+        event.currentTarget.scrollTop <= LEFT_EXPAND_SCROLL
+      ) {
+        lockLeftCollapsedRef.current = false;
+        setIsLeftCollapsed(false);
+      }
+    },
+    [isLeftCollapsed]
+  );
+
   useEffect(() => {
     if (listScrollRequest === 0 || currentFilter.type === 'year') return;
 
@@ -309,13 +656,8 @@ const Index = () => {
       const target = runListRef.current;
       if (!target) return;
 
-      const scrollOffset =
-        document.getElementById('site-header')?.offsetHeight ?? 0;
       window.scrollTo({
-        top: Math.max(
-          0,
-          window.scrollY + target.getBoundingClientRect().top - scrollOffset
-        ),
+        top: Math.max(0, window.scrollY + target.getBoundingClientRect().top),
         behavior: 'auto',
       });
     });
@@ -325,9 +667,16 @@ const Index = () => {
 
   // For RunTable compatibility - create a mock setActivity function
   const setActivity = useCallback((_newRuns: Activity[]) => {
-    // Since we're using memoized runs, we can't directly set activity
-    // This is used by RunTable but we can work around it by managing the filter instead
     console.warn('setActivity called but runs are now computed from filters');
+  }, []);
+
+  const handleMapViewportSizeChange = useCallback((size: MapViewportSize) => {
+    setMapViewportSize((prev) =>
+      Math.abs(prev.width - size.width) > 2 ||
+      Math.abs(prev.height - size.height) > 2
+        ? size
+        : prev
+    );
   }, []);
 
   const locateActivity = useCallback(
@@ -336,7 +685,7 @@ const Index = () => {
 
       const selectedRuns = !runIds.length
         ? runs
-        : runs.filter((r: any) => ids.has(r.run_id));
+        : runs.filter((r: Activity) => ids.has(r.run_id));
 
       if (!selectedRuns.length) {
         return;
@@ -351,8 +700,12 @@ const Index = () => {
       // Set runIndex for table highlighting when single run is selected
       if (runIds.length === 1) {
         const runId = runIds[0];
-        const runIdx = runs.findIndex((run) => run.run_id === runId);
+        const runIdx = tableRuns.findIndex((run) => run.run_id === runId);
         setRunIndex(runIdx);
+        setSelectedSvgRunIds([runId]);
+      } else if (runIds.length === 0) {
+        setRunIndex(-1);
+        setSelectedSvgRunIds([]);
       } else {
         setRunIndex(-1);
       }
@@ -373,9 +726,13 @@ const Index = () => {
         setSingleRunId(null);
       }
 
-      // Create geoData for selected runs and calculate new bounds
+      // Create geoData for selected runs and calculate adaptive bounds
       const selectedGeoData = geoJsonForRuns(selectedRuns);
-      const selectedBounds = getBoundsForGeoData(selectedGeoData);
+      const selectedBounds = getBoundsForGeoData(
+        selectedGeoData,
+        mapViewportSize,
+        runIds.length === 1 ? 'all' : mapFitMode
+      );
 
       // Stop any existing animation
       setIsAnimating(false);
@@ -392,15 +749,42 @@ const Index = () => {
       setViewState({
         ...selectedBounds,
       });
-      setShowFilterTitle(false);
       setCustomTitle(titleForShow(lastRun));
-      // scrollToMap();
     },
-    [runs]
+    [mapFitMode, mapViewportSize, runs, tableRuns]
   );
 
+  const handleFitBounds = useCallback(() => {
+    if (singleRunId !== null) {
+      setViewState(
+        getBoundsForGeoData(animatedGeoData, mapViewportSize, 'all')
+      );
+      return;
+    }
+
+    const isMovedAway =
+      Math.abs((viewState.zoom ?? 0) - (bounds.zoom ?? 0)) > 0.35 ||
+      Math.abs((viewState.longitude ?? 0) - (bounds.longitude ?? 0)) > 0.02 ||
+      Math.abs((viewState.latitude ?? 0) - (bounds.latitude ?? 0)) > 0.02;
+
+    if (isMovedAway || !hasMapOutliers) {
+      setViewState({ ...bounds });
+      return;
+    }
+
+    setMapFitMode((prev) => (prev === 'cluster' ? 'all' : 'cluster'));
+  }, [
+    animatedGeoData,
+    bounds,
+    hasMapOutliers,
+    mapViewportSize,
+    singleRunId,
+    viewState.latitude,
+    viewState.longitude,
+    viewState.zoom,
+  ]);
+
   // Auto locate activity when singleRunId is set and activities are loaded
-  // First, detect the run's year and switch to it if needed
   useEffect(() => {
     if (singleRunId !== null && activities.length > 0) {
       const targetRun = activities.find((run) => run.run_id === singleRunId);
@@ -415,7 +799,6 @@ const Index = () => {
           });
         }
       } else {
-        // If run doesn't exist, clear the hash and show a warning
         console.warn(`Activity with ID ${singleRunId} not found`);
         window.history.replaceState(null, '', window.location.pathname);
         setSingleRunId(null);
@@ -434,7 +817,7 @@ const Index = () => {
     }
   }, [runs, singleRunId, locateActivity]);
 
-  // Update bounds when geoData changes
+  // Update bounds when geoData / viewport size / fit mode changes
   useEffect(() => {
     if (singleRunId === null) {
       setViewState((prev) => ({
@@ -451,75 +834,57 @@ const Index = () => {
     }
   }, [runs, startAnimation, singleRunId]);
 
-  useEffect(() => {
-    if (year !== TOTAL_FILTER_KEY) {
-      return;
-    }
-
-    let svgStat = document.getElementById('svgStat');
-    if (!svgStat) {
-      return;
-    }
-
-    const handleClick = (e: Event) => {
-      const target = e.target as HTMLElement;
-      if (target.tagName.toLowerCase() === 'path') {
-        // Use querySelector to get the <desc> element and the <title> element.
-        const descEl = target.querySelector('desc');
-        if (descEl) {
-          // If the runId exists in the <desc> element, it means that a running route has been clicked.
-          const runId = descEl.textContent?.trim() ?? '';
-          if (!/^\d+$/.test(runId)) {
-            return;
-          }
-          if (selectedRunIdRef.current === runId) {
-            selectedRunIdRef.current = null;
-            locateActivity(runs.map((r) => r.run_id));
-          } else {
-            selectedRunIdRef.current = runId;
-            locateActivity([runId]);
-          }
-          return;
-        }
-
-        const titleEl = target.querySelector('title');
-        if (titleEl) {
-          // If the runDate exists in the <title> element, it means that a date square has been clicked.
-          const [runDate] = titleEl.innerHTML.match(
-            /\d{4}-\d{1,2}-\d{1,2}/
-          ) || [`${+latestActivityYear + 1}`];
-          const runIDsOnDate = runs
-            .filter((r) => r.start_date_local.slice(0, 10) === runDate)
-            .map((r) => r.run_id);
-          if (!runIDsOnDate.length) {
-            return;
-          }
-          if (selectedRunDateRef.current === runDate) {
-            selectedRunDateRef.current = null;
-            locateActivity(runs.map((r) => r.run_id));
-          } else {
-            selectedRunDateRef.current = runDate;
-            locateActivity(runIDsOnDate);
-          }
-        }
+  const handleSvgSelectRuns = useCallback(
+    (runIds: RunIds, source?: SvgSelectSource) => {
+      if (runIds.length === 0) {
+        setSelectedSvgRunIds([]);
+        setJumpMaxDate(null);
+        locateActivity(runs.map((r) => r.run_id));
+        return;
       }
-    };
-    svgStat.addEventListener('click', handleClick);
-    return () => {
-      svgStat && svgStat.removeEventListener('click', handleClick);
-    };
-  }, [year]);
 
-  const currentFilterLabel = useMemo(() => {
-    if (currentFilter.type === 'city') return labels.cityFilterLabel;
-    if (currentFilter.type === 'period') return labels.periodFilterLabel;
-    return labels.yearFilterLabel;
-  }, [
-    currentFilter.type,
-    labels.cityFilterLabel,
-    labels.periodFilterLabel,
-    labels.yearFilterLabel,
-  ]);
+      const targetRun = activities.find((r) => r.run_id === runIds[0]);
+      if (!targetRun) return;
+
+      const targetYear = targetRun.start_date_local.slice(0, 4);
+      const dateStr = targetRun.start_date_local.slice(0, 10);
+      const distKm = (targetRun.distance / 1000).toFixed(2);
+      setReturnToTotal({
+        scrollY: window.scrollY,
+        summaryLabel:
+          runIds.length === 1
+            ? `${dateStr} · ${distKm} km`
+            : `${dateStr} · ${runIds.length} ${labels.runOccurrencesLabel}`,
+        sourceType: source?.type ?? 'route',
+        sourceKey: source?.key ?? runIds[0],
+      });
+      setSelectedSvgRunIds(runIds);
+      setJumpMaxDate(dateStr);
+      setYear(targetYear);
+      setCurrentFilter({
+        item: targetYear,
+        type: 'year',
+        func: filterYearRuns,
+      });
+      setMapFitMode('cluster');
+      setIsAnimating(false);
+
+      if (runIds.length === 1) {
+        const runId = runIds[0];
+        setSingleRunId(runId);
+        const newHash = `#run_${runId}`;
+        if (window.location.hash !== newHash) {
+          window.history.pushState(null, '', newHash);
+        }
+      } else {
+        setSingleRunId(null);
+        locateActivity(runIds);
+      }
+
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [activities, labels.runOccurrencesLabel, locateActivity, runs]
+  );
 
   const currentFilterDisplayItem = useMemo(() => {
     if (currentFilter.type === 'city') {
@@ -531,53 +896,133 @@ const Index = () => {
     return currentFilter.item;
   }, [currentFilter.item, currentFilter.type, labels]);
 
-  const title = useMemo(() => {
-    if (showFilterTitle) {
-      return getMapTitle(currentFilterDisplayItem, currentFilterLabel);
+  const title = useMemo(
+    () =>
+      customTitle ||
+      getMapTitle(
+        currentFilterDisplayItem,
+        currentFilter.type,
+        currentFilter.item
+      ),
+    [
+      currentFilter.item,
+      currentFilter.type,
+      currentFilterDisplayItem,
+      customTitle,
+      getMapTitle,
+    ]
+  );
+
+  const descriptionContent = useMemo(
+    () =>
+      showLocationStat ? (
+        <p className="leading-relaxed">
+          {labels.locationInfoMessages[0]}
+          <br />
+          {labels.locationInfoMessages[1]}
+          <br />
+          <br />
+          {labels.locationInfoMessages[2]}
+        </p>
+      ) : (
+        <p className="leading-relaxed">
+          {labels.infoMessage(runningYears.length, visibleStatYear)}
+        </p>
+      ),
+    [labels, runningYears.length, showLocationStat, visibleStatYear]
+  );
+
+  const fitBoundsTitle = useMemo(() => {
+    if (singleRunId === null && hasMapOutliers) {
+      return mapFitMode === 'cluster'
+        ? labels.fitMapAllTitle
+        : labels.fitMapClusterTitle;
     }
-    return customTitle;
+    return labels.fitMapTitle;
   }, [
-    currentFilterDisplayItem,
-    currentFilterLabel,
-    customTitle,
-    getMapTitle,
-    showFilterTitle,
+    hasMapOutliers,
+    labels.fitMapAllTitle,
+    labels.fitMapClusterTitle,
+    labels.fitMapTitle,
+    mapFitMode,
+    singleRunId,
   ]);
+
+  const leftColumnStyle = useMemo<CSSProperties | undefined>(() => {
+    if (!viewportMetrics.isDesktop) return undefined;
+
+    if (isTotal) {
+      return { top: `${totalStickyTop}px` };
+    }
+
+    return {
+      top: '0px',
+      height: '100vh',
+    };
+  }, [isTotal, totalStickyTop, viewportMetrics.isDesktop]);
+
   return (
-    <Layout
-      flushBottom
-      headerCenter={
-        <RunMapButtons changeYear={changeYear} selectedYear={year} />
-      }
-      stickyHeader={!isTotal}
-    >
+    <Layout flushBottom hideHeader>
+      {/* Mobile collapsible sticky header */}
+      <header
+        data-collapsed={isMobileCollapsed}
+        className={`${styles.mobileHeader} ${isMobileCollapsed ? styles.mobileHeaderCollapsed : ''} lg:hidden`}
+      >
+        <div className={styles.mobileTopGrid}>
+          <div className={styles.mobileLogo}>
+            <Link to={siteUrl} className={styles.mobileLogoLink}>
+              <picture>
+                <img className={styles.mobileLogoImg} alt="logo" src={logo} />
+              </picture>
+            </Link>
+          </div>
+          <h1 className={styles.mobileTitle}>
+            <Link to={siteUrl} className={styles.leftBrandTitleLink}>
+              {siteTitle}
+            </Link>
+          </h1>
+          <div className={styles.mobileActions}>
+            <NavActions />
+          </div>
+        </div>
+        <div className={styles.mobileDesc}>{descriptionContent}</div>
+        <div className={styles.mobileYearsRow}>
+          <RunMapButtons changeYear={changeYear} selectedYear={year} />
+        </div>
+      </header>
+
+      {/* Left 1/3 column */}
       <div
+        ref={leftColumnRef}
         className={
           isTotal
-            ? 'w-full lg:w-1/3'
-            : 'w-full lg:sticky lg:top-44 lg:flex lg:h-[calc(100vh-11rem)] lg:w-1/3 lg:flex-col'
+            ? 'w-full lg:sticky lg:w-1/3 lg:self-start'
+            : 'w-full lg:sticky lg:flex lg:w-1/3 lg:flex-col lg:self-start'
         }
+        style={leftColumnStyle}
       >
-        <h1 className="my-12 mt-6 text-5xl font-extrabold italic lg:mt-0">
-          <a href={siteUrl}>{siteTitle}</a>
-        </h1>
-        <section className="pb-0 pr-16">
-          {showLocationStat ? (
-            <p className="leading-relaxed">
-              {labels.locationInfoMessages[0]}
-              <br />
-              {labels.locationInfoMessages[1]}
-              <br />
-              <br />
-              {labels.locationInfoMessages[2]}
-            </p>
-          ) : (
-            <p className="leading-relaxed">
-              {labels.infoMessage(runningYears.length, visibleStatYear)}
-              <br />
-            </p>
-          )}
-        </section>
+        {/* Desktop left collapsible brand header: Logo + Title glide to one row smoothly, description stays visible above the red hr */}
+        <div
+          id="left-brand-header"
+          data-collapsed={isLeftCollapsed}
+          className={`${styles.leftBrandHeader} ${isLeftCollapsed ? styles.leftBrandHeaderCollapsed : ''} hidden lg:block lg:pr-16`}
+        >
+          <div className={styles.leftBrandVisual}>
+            <Link to={siteUrl} className={styles.leftBrandLogoLink}>
+              <picture>
+                <img className={styles.leftBrandLogo} alt="logo" src={logo} />
+              </picture>
+            </Link>
+            <h1 className={styles.leftBrandTitle}>
+              <Link to={siteUrl} className={styles.leftBrandTitleLink}>
+                {siteTitle}
+              </Link>
+            </h1>
+          </div>
+          <div className={styles.leftBrandDesc}>{descriptionContent}</div>
+          <hr className={styles.leftBrandDivider} />
+        </div>
+
         <div
           ref={yearScrollRegionRef}
           className={
@@ -586,39 +1031,109 @@ const Index = () => {
               : 'year-scroll-region w-full lg:min-h-0 lg:flex-1 lg:overflow-y-auto'
           }
           onScroll={isTotal ? undefined : handleYearRegionScroll}
+          onWheel={isTotal ? undefined : handleYearRegionWheel}
         >
           {showLocationStat ? (
             <LocationStat
               changeYear={changeYear}
               changeCity={changeCity}
               changeTitle={changeTitle}
+              flashTarget={
+                returnFlashTarget &&
+                (returnFlashTarget.type === 'city' ||
+                  returnFlashTarget.type === 'period')
+                  ? {
+                      type: returnFlashTarget.type,
+                      key: returnFlashTarget.key,
+                      nonce: returnFlashTarget.nonce,
+                    }
+                  : null
+              }
             />
           ) : (
             <YearsStat year={year} onClick={changeYear} />
           )}
         </div>
       </div>
+
+      {/* Right 2/3 column */}
       <div className="w-full lg:w-2/3" id="map-container">
+        {/* Desktop right sticky bar: Row 1 (NavActions) + Row 2 (Year buttons) */}
+        <div
+          ref={rightBarRef}
+          id="right-sticky-bar"
+          className={`${styles.rightStickyBar} hidden lg:block`}
+        >
+          <div ref={rightActionsRowRef} className={styles.rightActionsRow}>
+            <div
+              ref={rightActionsInnerRef}
+              className={styles.rightActionsInner}
+            >
+              <NavActions />
+            </div>
+          </div>
+          <div ref={rightYearsRowRef} className={styles.rightYearsRow}>
+            <div ref={rightYearsInnerRef} className={styles.rightYearsInner}>
+              <RunMapButtons changeYear={changeYear} selectedYear={year} />
+            </div>
+          </div>
+        </div>
+
         <RunMap
           title={title}
           viewState={viewState}
           geoData={animatedGeoData}
           setViewState={setViewState}
           animationTrigger={animationTrigger}
+          onViewportSizeChange={handleMapViewportSizeChange}
+          onFitBounds={handleFitBounds}
+          fitBoundsTitle={fitBoundsTitle}
         />
-        <div ref={runListRef} className="scroll-mt-16">
+        {returnToTotal && year !== TOTAL_FILTER_KEY && (
+          <div className={styles.returnBar} data-return-to-total="true">
+            <span className={styles.returnSummary}>
+              {labels.isChinese
+                ? `已定位 · ${returnToTotal.summaryLabel}`
+                : `Located · ${returnToTotal.summaryLabel}`}
+            </span>
+            <button
+              type="button"
+              className={styles.returnButton}
+              onClick={handleReturnToTotal}
+            >
+              <BackIcon className={styles.returnButtonIcon} />
+              <span>{labels.isChinese ? '返回刚才' : 'Back'}</span>
+            </button>
+          </div>
+        )}
+        <div ref={runListRef} className="scroll-mt-4">
           <Suspense
             fallback={<div className="text-center">{labels.loadingText}</div>}
           >
             {year === TOTAL_FILTER_KEY ? (
-              <SVGStat />
+              <SVGStat
+                onSelectRuns={handleSvgSelectRuns}
+                selectedRunIds={selectedSvgRunIds}
+                flashTarget={
+                  returnFlashTarget &&
+                  (returnFlashTarget.type === 'day' ||
+                    returnFlashTarget.type === 'route')
+                    ? {
+                        type: returnFlashTarget.type,
+                        key: returnFlashTarget.key,
+                        nonce: returnFlashTarget.nonce,
+                      }
+                    : null
+                }
+              />
             ) : (
               <RunTable
-                runs={runs}
+                runs={tableRuns}
                 locateActivity={locateActivity}
                 setActivity={setActivity}
                 runIndex={runIndex}
                 setRunIndex={setRunIndex}
+                selectedRunIds={selectedSvgRunIds}
               />
             )}
           </Suspense>

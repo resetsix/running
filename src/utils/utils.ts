@@ -54,6 +54,8 @@ export interface Activity {
 const KEEP_GPX_DUPLICATE_NAME = 'gpx from keep';
 const KEEP_DUPLICATE_MS = 5_000;
 const KEEP_DUPLICATE_DISTANCE_RATIO = 0.08;
+const AVERAGE_PACE_EXCLUDED_YEAR = '2026';
+const AVERAGE_PACE_MAX_SECONDS_PER_KM = 9 * 60;
 
 type LocalizedRunTitleKey =
   | 'full_marathon'
@@ -97,6 +99,40 @@ const formatPace = (d: number): string => {
   const minutes = Math.floor(pace);
   const seconds = Math.floor((pace - minutes) * 60.0);
   return `${minutes}'${seconds.toFixed(0).toString().padStart(2, '0')}"`;
+};
+
+const getActivityPaceSecondsPerKm = (
+  activity: Pick<Activity, 'average_speed' | 'distance' | 'moving_time'>
+): number | null => {
+  if (activity.average_speed && activity.average_speed > 0) {
+    return 1000 / activity.average_speed;
+  }
+  const timeInSeconds = convertMovingTime2Sec(activity.moving_time);
+  if (activity.distance > 0 && timeInSeconds > 0) {
+    return timeInSeconds / (activity.distance / 1000);
+  }
+  return null;
+};
+
+const shouldIncludeActivityInAveragePace = (
+  activity: Pick<
+    Activity,
+    'start_date_local' | 'type' | 'average_speed' | 'distance' | 'moving_time'
+  >
+): boolean => {
+  if (
+    activity.start_date_local.slice(0, 4) === AVERAGE_PACE_EXCLUDED_YEAR &&
+    normalizeActivitySportType(activity.type) === 'running'
+  ) {
+    const paceSecondsPerKm = getActivityPaceSecondsPerKm(activity);
+    if (
+      paceSecondsPerKm !== null &&
+      paceSecondsPerKm > AVERAGE_PACE_MAX_SECONDS_PER_KM
+    ) {
+      return false;
+    }
+  }
+  return true;
 };
 
 const convertMovingTime2Sec = (moving_time: string): number => {
@@ -170,7 +206,7 @@ const extractLocationField = (str: string, field: string): string => {
   return match?.[2] ?? '';
 };
 
-const cities = chinaCities.map((c) => c.name);
+const citySet = new Set(chinaCities.map((c) => c.name));
 type RunLocation = {
   country: string;
   province: string;
@@ -192,12 +228,8 @@ const locationForRun = (run: Activity): RunLocation => {
     const cityMatch = extractCities(location);
     const provinceMatch = location.match(/[\u4e00-\u9fa5]{2,}(省|自治区)/);
 
-    if (cityMatch) {
-      city = cities.find((value) => cityMatch.includes(value)) as string;
-
-      if (!city) {
-        city = '';
-      }
+    if (cityMatch.length > 0) {
+      city = cityMatch.find((candidate) => citySet.has(candidate)) ?? '';
     }
     if (provinceMatch) {
       [province] = provinceMatch;
@@ -273,11 +305,18 @@ const intComma = (x = '') => {
   return x.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 };
 
+const pathCache = new Map<string, Coordinate[]>();
+
 const pathForRun = (run: Activity): Coordinate[] => {
+  if (!run.summary_polyline) {
+    return [];
+  }
+  const cacheKey = `${run.run_id}|${run.summary_polyline}`;
+  const cached = pathCache.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
   try {
-    if (!run.summary_polyline) {
-      return [];
-    }
     const c = mapboxPolyline.decode(run.summary_polyline);
     // reverse lat long for mapbox
     c.forEach((arr) => {
@@ -289,9 +328,12 @@ const pathForRun = (run: Activity): Coordinate[] => {
     if (c.length === 2 && String(c[0]) === String(c[1])) {
       const { coordinate } = locationForRun(run);
       if (coordinate?.[0] && coordinate?.[1]) {
-        return [coordinate, coordinate];
+        const fallback: Coordinate[] = [coordinate, coordinate];
+        pathCache.set(cacheKey, fallback);
+        return fallback;
       }
     }
+    pathCache.set(cacheKey, c);
     return c;
   } catch (_err) {
     return [];
@@ -341,58 +383,85 @@ const isCanonicalKeepActivity = (activity: Activity): boolean => {
   return name.endsWith(' from keep') && name !== KEEP_GPX_DUPLICATE_NAME;
 };
 
-const areSameKeepActivity = (left: Activity, right: Activity): boolean => {
-  if (
-    normalizeActivitySportType(left.type) !==
-    normalizeActivitySportType(right.type)
-  ) {
-    return false;
-  }
+const dedupeKeepGpxActivities = (activities: Activity[]): Activity[] => {
+  // O(N) bucketed deduplication indexed by (sportType, 5-second time bucket).
+  type IndexedEntry = {
+    index: number;
+    activity: Activity;
+    startMs: number;
+    isCanonical: boolean;
+    isGpx: boolean;
+  };
+  const deduped: Activity[] = [];
+  const buckets = new Map<string, IndexedEntry[]>();
 
-  const leftStart = new Date(left.start_date_local.replace(' ', 'T')).getTime();
-  const rightStart = new Date(
-    right.start_date_local.replace(' ', 'T')
-  ).getTime();
-  if (Number.isNaN(leftStart) || Number.isNaN(rightStart)) {
-    return false;
-  }
-
-  if (Math.abs(leftStart - rightStart) > KEEP_DUPLICATE_MS) {
-    return false;
-  }
-
-  const baseline = Math.max(left.distance, right.distance, 1);
-  return (
-    Math.abs(left.distance - right.distance) / baseline <=
-    KEEP_DUPLICATE_DISTANCE_RATIO
-  );
-};
-
-const dedupeKeepGpxActivities = (activities: Activity[]): Activity[] =>
-  activities.reduce<Activity[]>((deduped, activity) => {
-    const duplicateIndex = deduped.findIndex((candidate) => {
-      const isKeepPair =
-        (isCanonicalKeepActivity(candidate) &&
-          isGpxFromKeepActivity(activity)) ||
-        (isGpxFromKeepActivity(candidate) && isCanonicalKeepActivity(activity));
-
-      return isKeepPair && areSameKeepActivity(candidate, activity);
-    });
-
-    if (duplicateIndex === -1) {
+  for (const activity of activities) {
+    const isCanonical = isCanonicalKeepActivity(activity);
+    const isGpx = isGpxFromKeepActivity(activity);
+    if (!isCanonical && !isGpx) {
       deduped.push(activity);
-      return deduped;
+      continue;
     }
 
-    if (
-      isCanonicalKeepActivity(activity) &&
-      isGpxFromKeepActivity(deduped[duplicateIndex])
-    ) {
-      deduped[duplicateIndex] = activity;
+    const startMs = new Date(
+      activity.start_date_local.replace(' ', 'T')
+    ).getTime();
+    if (Number.isNaN(startMs)) {
+      deduped.push(activity);
+      continue;
     }
 
-    return deduped;
-  }, []);
+    const sportType = normalizeActivitySportType(activity.type);
+    const bucketId = Math.floor(startMs / KEEP_DUPLICATE_MS);
+    let matched: IndexedEntry | null = null;
+
+    for (let offset = -1; offset <= 1 && !matched; offset += 1) {
+      const candidates = buckets.get(`${sportType}|${bucketId + offset}`);
+      if (!candidates) continue;
+      for (const candidate of candidates) {
+        const isKeepPair =
+          (candidate.isCanonical && isGpx) || (candidate.isGpx && isCanonical);
+        if (!isKeepPair) continue;
+        if (Math.abs(candidate.startMs - startMs) > KEEP_DUPLICATE_MS) continue;
+        const baseline = Math.max(
+          candidate.activity.distance,
+          activity.distance,
+          1
+        );
+        if (
+          Math.abs(candidate.activity.distance - activity.distance) /
+            baseline <=
+          KEEP_DUPLICATE_DISTANCE_RATIO
+        ) {
+          matched = candidate;
+          break;
+        }
+      }
+    }
+
+    if (!matched) {
+      const entry: IndexedEntry = {
+        index: deduped.length,
+        activity,
+        startMs,
+        isCanonical,
+        isGpx,
+      };
+      deduped.push(activity);
+      const key = `${sportType}|${bucketId}`;
+      const list = buckets.get(key);
+      if (list) list.push(entry);
+      else buckets.set(key, [entry]);
+    } else if (isCanonical && matched.isGpx) {
+      deduped[matched.index] = activity;
+      matched.activity = activity;
+      matched.isCanonical = true;
+      matched.isGpx = false;
+    }
+  }
+
+  return deduped;
+};
 
 const colorForRun = (run: Activity): string => {
   const dynamicRunColor = getRuntimeRunColor();
@@ -630,22 +699,62 @@ export interface IViewState {
 
 type GeoBounds = [Coordinate, Coordinate];
 
-const DEFAULT_MAP_BOUNDS: GeoBounds = [
-  [-180, -85],
-  [180, 85],
-];
+export type MapViewportSize = {
+  width: number;
+  height: number;
+};
+
+export type MapFitMode = 'cluster' | 'all';
+
+export type AdaptiveRouteViewResult = {
+  viewState: IViewState;
+  hasOutliers: boolean;
+};
+
+const DEFAULT_MAP_VIEWPORT: MapViewportSize = { width: 800, height: 600 };
+const MAX_AUTO_ZOOM = 15.5;
+const CLUSTER_MIN_RADIUS_KM = 3.5;
+const CLUSTER_MAD_MULTIPLIER = 6;
+
+const medianNumber = (values: number[]): number => {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1
+    ? sorted[mid]
+    : (sorted[mid - 1] + sorted[mid]) / 2;
+};
+
+const approxDistanceKm = (
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number
+): number => {
+  const dLat = (lat1 - lat2) * 111;
+  const meanLatRad = (((lat1 + lat2) / 2) * Math.PI) / 180;
+  const dLng = (lng1 - lng2) * 111 * Math.cos(meanLatRad);
+  return Math.hypot(dLat, dLng);
+};
 
 const getBoundsForCoordinates = (points: Coordinate[]): GeoBounds | null => {
   if (points.length === 0) {
     return null;
   }
 
-  const pointsLong = points.map((point) => point[0]) as number[];
-  const pointsLat = points.map((point) => point[1]) as number[];
+  let minLng = Infinity;
+  let maxLng = -Infinity;
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  for (const [lng, lat] of points) {
+    if (lng < minLng) minLng = lng;
+    if (lng > maxLng) maxLng = lng;
+    if (lat < minLat) minLat = lat;
+    if (lat > maxLat) maxLat = lat;
+  }
 
   return [
-    [Math.min(...pointsLong), Math.min(...pointsLat)],
-    [Math.max(...pointsLong), Math.max(...pointsLat)],
+    [minLng, minLat],
+    [maxLng, maxLat],
   ];
 };
 
@@ -662,61 +771,128 @@ const getVisibleRouteBounds = (
   return getBoundsForCoordinates(points);
 };
 
+const fitBoundsToViewport = (
+  bounds: GeoBounds,
+  viewport: MapViewportSize = DEFAULT_MAP_VIEWPORT,
+  customPadding?: number
+): IViewState => {
+  if (bounds[0][0] === bounds[1][0] && bounds[0][1] === bounds[1][1]) {
+    return {
+      longitude: bounds[0][0],
+      latitude: bounds[0][1],
+      zoom: 13.5,
+    };
+  }
+
+  const width = Math.max(viewport.width, 200);
+  const height = Math.max(viewport.height, 180);
+  const autoPadding = Math.round(
+    Math.min(Math.max(Math.min(width, height) * 0.1, 24), 64)
+  );
+  const maxSafePadding = Math.floor(Math.min(width, height) * 0.35);
+  const padding = Math.min(customPadding ?? autoPadding, maxSafePadding);
+
+  const viewState = new WebMercatorViewport({
+    width,
+    height,
+  }).fitBounds(bounds, { padding });
+
+  return {
+    longitude: viewState.longitude,
+    latitude: viewState.latitude,
+    zoom: Math.min(viewState.zoom, MAX_AUTO_ZOOM),
+  };
+};
+
 const getVisibleRouteViewState = (
   geoData: FeatureCollection,
-  padding = 200
+  padding?: number,
+  viewport: MapViewportSize = DEFAULT_MAP_VIEWPORT
 ): IViewState => {
   const visibleRouteBounds = getVisibleRouteBounds(geoData);
   if (!visibleRouteBounds) {
     return { longitude: 20, latitude: 20, zoom: 3 };
   }
 
-  if (String(visibleRouteBounds[0]) === String(visibleRouteBounds[1])) {
+  return fitBoundsToViewport(visibleRouteBounds, viewport, padding);
+};
+
+const getAdaptiveRouteViewState = (
+  geoData: FeatureCollection,
+  viewport: MapViewportSize = DEFAULT_MAP_VIEWPORT,
+  mode: MapFitMode = 'cluster'
+): AdaptiveRouteViewResult => {
+  const routes: { coords: Coordinate[]; lat: number; lng: number }[] = [];
+
+  for (const feature of geoData.features) {
+    if (
+      feature.geometry.type === 'LineString' &&
+      feature.geometry.coordinates.length > 0
+    ) {
+      const coords = feature.geometry.coordinates as Coordinate[];
+      let sumLng = 0;
+      let sumLat = 0;
+      for (const [lng, lat] of coords) {
+        sumLng += lng;
+        sumLat += lat;
+      }
+      routes.push({
+        coords,
+        lng: sumLng / coords.length,
+        lat: sumLat / coords.length,
+      });
+    }
+  }
+
+  if (routes.length === 0) {
     return {
-      longitude: visibleRouteBounds[0][0],
-      latitude: visibleRouteBounds[0][1],
-      zoom: 9,
+      viewState: { longitude: 20, latitude: 20, zoom: 3 },
+      hasOutliers: false,
     };
   }
 
-  const viewState = new WebMercatorViewport({
-    width: 800,
-    height: 600,
-  }).fitBounds(visibleRouteBounds, { padding });
+  if (routes.length <= 2) {
+    const allCoords = routes.flatMap((route) => route.coords);
+    const bounds = getBoundsForCoordinates(allCoords);
+    return {
+      viewState: bounds
+        ? fitBoundsToViewport(bounds, viewport)
+        : { longitude: 20, latitude: 20, zoom: 3 },
+      hasOutliers: false,
+    };
+  }
+
+  const medianLat = medianNumber(routes.map((route) => route.lat));
+  const medianLng = medianNumber(routes.map((route) => route.lng));
+  const distances = routes.map((route) =>
+    approxDistanceKm(route.lat, route.lng, medianLat, medianLng)
+  );
+  const madDist = medianNumber(distances);
+  const thresholdKm = Math.max(
+    CLUSTER_MIN_RADIUS_KM,
+    madDist * CLUSTER_MAD_MULTIPLIER
+  );
+
+  const inliers = routes.filter((_, index) => distances[index] <= thresholdKm);
+  const hasOutliers = inliers.length > 0 && inliers.length < routes.length;
+  const activeRoutes = mode === 'cluster' && hasOutliers ? inliers : routes;
+  const activeCoords = activeRoutes.flatMap((route) => route.coords);
+  const bounds = getBoundsForCoordinates(activeCoords);
 
   return {
-    longitude: viewState.longitude,
-    latitude: viewState.latitude,
-    zoom: viewState.zoom,
+    viewState: bounds
+      ? fitBoundsToViewport(bounds, viewport)
+      : { longitude: 20, latitude: 20, zoom: 3 },
+    hasOutliers,
   };
 };
 
-const getBoundsForGeoData = (geoData: FeatureCollection): IViewState => {
-  const { features } = geoData;
-  let points: Coordinate[] = [];
-  // find first have data
-  for (const f of features) {
-    if (f.geometry.type === 'LineString' && f.geometry.coordinates.length) {
-      points = f.geometry.coordinates as Coordinate[];
-      break;
-    }
-  }
-  if (points.length === 0) {
-    return { longitude: 20, latitude: 20, zoom: 3 };
-  }
-  if (points.length === 2 && String(points[0]) === String(points[1])) {
-    return { longitude: points[0][0], latitude: points[0][1], zoom: 9 };
-  }
-  const cornersLongLat = getBoundsForCoordinates(points) ?? DEFAULT_MAP_BOUNDS;
-  const viewState = new WebMercatorViewport({
-    width: 800,
-    height: 600,
-  }).fitBounds(cornersLongLat, { padding: 200 });
-  let { longitude, latitude, zoom } = viewState;
-  if (features.length > 1) {
-    zoom = 11.5;
-  }
-  return { longitude, latitude, zoom };
+const getBoundsForGeoData = (
+  geoData: FeatureCollection,
+  viewport: MapViewportSize = DEFAULT_MAP_VIEWPORT,
+  mode: MapFitMode = 'cluster'
+): IViewState => {
+  return getAdaptiveRouteViewState(geoData, viewport, mode).viewState;
 };
 
 const filterYearRuns = (run: Activity, year: string) => {
@@ -825,6 +1001,7 @@ export {
   sortDateFunc,
   sortDateFuncReverse,
   getBoundsForGeoData,
+  getAdaptiveRouteViewState,
   getVisibleRouteBounds,
   getVisibleRouteViewState,
   formatRunTime,
@@ -834,4 +1011,5 @@ export {
   getMapTheme,
   normalizeActivitySportType,
   dedupeKeepGpxActivities,
+  shouldIncludeActivityInAveragePace,
 };

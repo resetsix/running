@@ -19,6 +19,7 @@ interface IRunTableProperties {
   setActivity: (_runs: Activity[]) => void;
   runIndex: number;
   setRunIndex: (_index: number) => void;
+  selectedRunIds?: RunIds;
 }
 
 type SortFunc = (_a: Activity, _b: Activity) => number;
@@ -32,12 +33,16 @@ type TableColumn = {
 const RunTable = ({
   runs,
   locateActivity,
-  setActivity,
   runIndex,
   setRunIndex,
+  selectedRunIds = [],
 }: IRunTableProperties) => {
   const labels = useLabels();
   const [sortFuncInfo, setSortFuncInfo] = useState<SortKey | ''>('');
+  const selectedIdSet = useMemo(
+    () => new Set(selectedRunIds),
+    [selectedRunIds]
+  );
 
   // Memoize sort functions to prevent recreating them on every render
   const sortFunctions = useMemo(() => {
@@ -107,17 +112,22 @@ const RunTable = ({
     ]
   );
 
+  const sortedRuns = useMemo(() => {
+    if (!sortFuncInfo) return runs;
+    const f = sortFunctions.get(sortFuncInfo);
+    if (!f) return runs;
+    return [...runs].sort(f);
+  }, [runs, sortFuncInfo, sortFunctions]);
+
   const handleSort = useCallback(
     (sortKey: SortKey) => {
-      const f = sortFunctions.get(sortKey);
-      if (!f) {
+      if (!sortFunctions.has(sortKey)) {
         return;
       }
       setRunIndex(-1);
-      setSortFuncInfo(sortFuncInfo === sortKey ? '' : sortKey);
-      setActivity(runs.sort(f));
+      setSortFuncInfo((prev) => (prev === sortKey ? '' : sortKey));
     },
-    [sortFunctions, sortFuncInfo, runs, setRunIndex, setActivity]
+    [sortFunctions, setRunIndex]
   );
 
   return (
@@ -141,13 +151,15 @@ const RunTable = ({
           </tr>
         </thead>
         <tbody>
-          {runs.map((run, elementIndex) => (
+          {sortedRuns.map((run, elementIndex) => (
             <RunRow
               key={run.run_id}
               elementIndex={elementIndex}
               locateActivity={locateActivity}
               run={run}
-              runIndex={runIndex}
+              isSelected={
+                runIndex === elementIndex || selectedIdSet.has(run.run_id)
+              }
               setRunIndex={setRunIndex}
             />
           ))}

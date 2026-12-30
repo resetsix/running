@@ -1,9 +1,8 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import ReactDOM from 'react-dom/client';
 import { RouterProvider, createBrowserRouter } from 'react-router-dom';
 import { HelmetProvider } from 'react-helmet-async';
 import Index from './pages';
-import NotFound from './pages/404';
 import ReactGA from 'react-ga4';
 import {
   GOOGLE_ANALYTICS_TRACKING_ID,
@@ -11,7 +10,9 @@ import {
 } from './utils/const';
 import '@/styles/index.css';
 import { withOptionalGAPageTracking } from './utils/trackRoute';
-import HomePage from '@/pages/total';
+
+const HomePage = lazy(() => import('@/pages/total'));
+const NotFound = lazy(() => import('./pages/404'));
 
 if (USE_GOOGLE_ANALYTICS) {
   ReactGA.initialize(GOOGLE_ANALYTICS_TRACKING_ID);
@@ -25,11 +26,19 @@ const routes = createBrowserRouter(
     },
     {
       path: 'summary',
-      element: withOptionalGAPageTracking(<HomePage />),
+      element: withOptionalGAPageTracking(
+        <Suspense fallback={null}>
+          <HomePage />
+        </Suspense>
+      ),
     },
     {
       path: '*',
-      element: withOptionalGAPageTracking(<NotFound />),
+      element: withOptionalGAPageTracking(
+        <Suspense fallback={null}>
+          <NotFound />
+        </Suspense>
+      ),
     },
   ],
   {

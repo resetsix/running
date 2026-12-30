@@ -1,0 +1,330 @@
+.leftBrandHeader {
+  background-color: var(--color-background);
+  padding-top: 2.5rem;
+  transition: padding-top 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.leftBrandHeaderCollapsed {
+  padding-top: 1rem;
+}
+
+.leftBrandVisual {
+  position: relative;
+  height: 8.8rem;
+  transition: height 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.leftBrandHeaderCollapsed .leftBrandVisual {
+  height: 2.5rem;
+}
+
+.leftBrandLogoLink {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  transform: translate3d(0, 0, 0);
+  transition: transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.leftBrandHeaderCollapsed .leftBrandLogoLink {
+  transform: translate3d(0, 2px, 0);
+}
+
+.leftBrandLogo {
+  width: 4rem;
+  height: 4rem;
+  border-radius: 9999px;
+  object-fit: cover;
+  transition:
+    width 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.leftBrandHeaderCollapsed .leftBrandLogo {
+  width: 2.25rem;
+  height: 2.25rem;
+}
+
+.leftBrandTitle {
+  position: absolute;
+  top: 0;
+  left: 0;
+  margin: 0;
+  font-size: 3rem;
+  line-height: 1.1;
+  font-weight: 800;
+  font-style: italic;
+  letter-spacing: -0.02em;
+  max-width: 100%;
+  transform-origin: left center;
+  transform: translate3d(0, 88px, 0) scale(1);
+  transition: transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.leftBrandHeaderCollapsed .leftBrandTitle {
+  transform: translate3d(48px, -6.4px, 0) scale(0.5);
+}
+
+.leftBrandTitleLink {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.leftBrandDesc {
+  margin-top: 1.25rem;
+  font-size: 1rem;
+  line-height: 1.6;
+  transition:
+    margin-top 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    font-size 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.leftBrandHeaderCollapsed .leftBrandDesc {
+  margin-top: 0.5rem;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+.leftBrandDivider {
+  margin: 1.5rem 0 1.75rem;
+  transition: margin 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.leftBrandHeaderCollapsed .leftBrandDivider {
+  margin: 0.75rem 0 1rem;
+}
+
+/* Right desktop sticky bar: Row 1 (NavActions) + Row 2 (Year buttons) */
+.rightStickyBar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  will-change: transform;
+}
+
+.rightStickyBar::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 6.5rem;
+  background-color: var(--color-background);
+  z-index: 0;
+  pointer-events: none;
+}
+
+.rightActionsRow {
+  position: relative;
+  z-index: 2;
+  background-color: transparent;
+  pointer-events: none;
+  padding-top: 2.5rem;
+  height: 6.5rem;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.rightActionsInner {
+  pointer-events: auto;
+  background-color: var(--color-background);
+}
+
+.rightYearsRow {
+  position: relative;
+  z-index: 1;
+  background-color: var(--color-background);
+  padding-top: 1.5rem;
+  padding-bottom: 0.75rem;
+  min-height: 5.55rem;
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  will-change: transform;
+}
+
+.rightYearsInner {
+  width: 100%;
+  min-width: 0;
+}
+
+/* Mobile collapsible sticky header */
+.mobileHeader {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  background-color: var(--color-background);
+  padding: 1rem 0 0.5rem;
+  border-bottom: 1px solid transparent;
+  transition:
+    padding 360ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 360ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.mobileHeaderCollapsed {
+  padding: 0.5rem 0 0.375rem;
+  border-bottom-color: color-mix(
+    in srgb,
+    var(--color-run-row-hover-background) 90%,
+    transparent
+  );
+}
+
+.mobileTopGrid {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas:
+    'logo actions'
+    'title title';
+  align-items: center;
+  column-gap: 0.75rem;
+  row-gap: 0.625rem;
+}
+
+.mobileHeaderCollapsed .mobileTopGrid {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas: 'logo title actions';
+  row-gap: 0;
+}
+
+.mobileLogo {
+  grid-area: logo;
+  display: flex;
+  align-items: center;
+}
+
+.mobileLogoLink {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+}
+
+.mobileLogoImg {
+  width: 3rem;
+  height: 3rem;
+  border-radius: 9999px;
+  object-fit: cover;
+  transition:
+    width 360ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 360ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.mobileHeaderCollapsed .mobileLogoImg {
+  width: 2rem;
+  height: 2rem;
+}
+
+.mobileActions {
+  grid-area: actions;
+  justify-self: end;
+}
+
+.mobileTitle {
+  grid-area: title;
+  margin: 0;
+  font-size: 2rem;
+  line-height: 1.15;
+  font-weight: 800;
+  font-style: italic;
+  min-width: 0;
+  transition: font-size 360ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.mobileHeaderCollapsed .mobileTitle {
+  font-size: 1.125rem;
+  line-height: 1.25;
+}
+
+.mobileDesc {
+  margin-top: 0.5rem;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+.mobileHeaderCollapsed .mobileDesc {
+  margin-top: 0.375rem;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+}
+
+.mobileYearsRow {
+  margin-top: 0.5rem;
+}
+
+.mobileHeaderCollapsed .mobileYearsRow {
+  margin-top: 0.25rem;
+}
+
+.returnBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-top: 0.75rem;
+  padding: 0.625rem 0;
+  border-bottom: 1px solid
+    color-mix(in srgb, var(--color-run-date) 14%, transparent);
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+}
+
+.returnButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.125rem 0;
+  border: none;
+  background: transparent;
+  color: var(--color-primary);
+  font-family: inherit;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0.85;
+  transition: opacity 180ms ease;
+}
+
+.returnButtonIcon {
+  transition: transform 180ms ease;
+}
+
+.returnButton:hover {
+  opacity: 1;
+}
+
+.returnButton:hover .returnButtonIcon {
+  transform: translateX(-2px);
+}
+
+.returnSummary {
+  color: var(--color-run-date);
+  opacity: 0.72;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .leftBrandHeader,
+  .leftBrandVisual,
+  .leftBrandLogoLink,
+  .leftBrandLogo,
+  .leftBrandTitle,
+  .leftBrandDesc,
+  .leftBrandDivider,
+  .mobileHeader,
+  .mobileLogoImg,
+  .mobileTitle {
+    transition: none;
+  }
+}

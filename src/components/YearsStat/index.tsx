@@ -11,6 +11,11 @@ const YearsStat = ({
   onClick: (_year: string) => void;
 }) => {
   const { runningYears } = useActivities();
+  const latestRunningYear = runningYears[0];
+  const isSpecificPastYear =
+    year !== TOTAL_FILTER_KEY &&
+    Boolean(latestRunningYear) &&
+    year !== latestRunningYear;
 
   const yearsArrayUpdate = useMemo(() => {
     const yearsWithRuns = [...runningYears, TOTAL_FILTER_KEY];
@@ -20,13 +25,25 @@ const YearsStat = ({
   }, [runningYears, year]);
 
   return (
-    <div className="w-full pb-16 pr-16 lg:w-full lg:pr-16">
-      <hr data-year-list-boundary />
-      {yearsArrayUpdate.map((yearItem) => (
-        <div key={yearItem} data-stat-year={yearItem}>
-          <YearStat year={yearItem} onClick={onClick} />
-        </div>
-      ))}
+    <div className="w-full pb-16 lg:w-full lg:pr-16">
+      <div data-year-list-boundary />
+      {yearsArrayUpdate.map((yearItem) => {
+        const isMuted = isSpecificPastYear && yearItem !== year;
+        return (
+          <div
+            key={yearItem}
+            data-stat-year={yearItem}
+            data-muted={isMuted}
+            className={
+              isMuted
+                ? 'opacity-40 transition-opacity duration-200 hover:opacity-80'
+                : 'opacity-100'
+            }
+          >
+            <YearStat year={yearItem} onClick={onClick} />
+          </div>
+        );
+      })}
     </div>
   );
 };

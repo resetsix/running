@@ -4,7 +4,15 @@ import useLabels from '@/hooks/useLabels';
 import { DIST_UNIT, M_TO_DIST } from '@/utils/utils';
 
 // only support China for now
-const CitiesStat = ({ onClick }: { onClick: (_city: string) => void }) => {
+const CitiesStat = ({
+  onClick,
+  flashKey = null,
+  flashNonce = 0,
+}: {
+  onClick: (_city: string) => void;
+  flashKey?: string | null;
+  flashNonce?: number;
+}) => {
   const labels = useLabels();
   const { cities } = useActivities();
 
@@ -13,15 +21,23 @@ const CitiesStat = ({ onClick }: { onClick: (_city: string) => void }) => {
   return (
     <div className="cursor-pointer">
       <section>
-        {citiesArr.map(([city, distance]) => (
-          <Stat
-            key={city}
-            value={labels.cityNames[city] ?? city}
-            description={` ${(distance / M_TO_DIST).toFixed(0)} ${DIST_UNIT}`}
-            citySize={3}
-            onClick={() => onClick(city)}
-          />
-        ))}
+        {citiesArr.map(([city, distance]) => {
+          const isFlashing = flashKey === city;
+          return (
+            <div
+              key={isFlashing ? `${city}-${flashNonce}` : city}
+              data-flashing={isFlashing || undefined}
+              className={isFlashing ? 'return-flash-item' : undefined}
+            >
+              <Stat
+                value={labels.cityNames[city] ?? city}
+                description={` ${(distance / M_TO_DIST).toFixed(0)} ${DIST_UNIT}`}
+                citySize={3}
+                onClick={() => onClick(city)}
+              />
+            </div>
+          );
+        })}
       </section>
       <hr />
     </div>

@@ -96,11 +96,31 @@ export default defineConfig({
       output: {
         manualChunks: (id: string) => {
           if (id.includes('node_modules')) {
+            if (
+              id.includes('mapbox-gl') ||
+              id.includes('react-map-gl') ||
+              id.includes('@mapbox') ||
+              id.includes('@math.gl')
+            ) {
+              return 'mapbox-vendor';
+            }
+            if (
+              id.includes('recharts') ||
+              id.includes('d3-') ||
+              id.includes('lodash') ||
+              id.includes('rc-virtual-list')
+            ) {
+              return 'charts-vendor';
+            }
+            if (
+              id.includes('/react/') ||
+              id.includes('/react-dom/') ||
+              id.includes('react-router') ||
+              id.includes('scheduler')
+            ) {
+              return 'react-vendor';
+            }
             return 'vendors';
-            // If there will be more and more external packages referenced in the future,
-            // the following approach can be considered.
-            // const name = id.split('node_modules/')[1].split('/');
-            // return name[0] == '.pnpm' ? name[1] : name[0];
           } else {
             for (const item of individuallyPackages) {
               if (id.includes(item)) {

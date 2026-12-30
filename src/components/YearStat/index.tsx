@@ -12,7 +12,7 @@ import Stat from '@/components/Stat';
 import useActivities from '@/hooks/useActivities';
 import { useLanguage } from '@/hooks/useLanguage';
 import useLabels from '@/hooks/useLabels';
-import { formatPace } from '@/utils/utils';
+import { formatPace, shouldIncludeActivityInAveragePace } from '@/utils/utils';
 import useHover from '@/hooks/useHover';
 import { yearStats, githubYearStats } from '@assets/index';
 import { getLocalizedSvgPath } from '@/utils/language';
@@ -43,7 +43,7 @@ const YearStat = ({
   year: string;
   onClick: (_year: string) => void;
 }) => {
-  let { runningActivities: runs } = useActivities();
+  const { runningActivities: runs } = useActivities();
   const { language } = useLanguage();
   const labels = useLabels();
   const [hovered, eventHandlers] = useHover();
@@ -163,44 +163,55 @@ const YearStat = ({
     [language, year]
   );
 
-  if (year !== TOTAL_FILTER_KEY) {
-    runs = runs.filter((run) => run.start_date_local.slice(0, 4) === year);
-  }
-  let sumDistance = 0;
-  let streak = 0;
-  let sumElevationGain = 0;
-  let _pace = 0;
-  let _paceNullCount = 0;
-  let heartRate = 0;
-  let heartRateNullCount = 0;
-  let totalMetersAvail = 0;
-  let totalSecondsAvail = 0;
-  runs.forEach((run) => {
-    sumDistance += run.distance || 0;
-    sumElevationGain += run.elevation_gain || 0;
-    if (run.average_speed) {
-      _pace += run.average_speed;
-      totalMetersAvail += run.distance || 0;
-      totalSecondsAvail += (run.distance || 0) / run.average_speed;
-    } else {
-      _paceNullCount++;
+  const {
+    runCount,
+    sumDistance,
+    sumElevationGainStr,
+    avgPace,
+    streak,
+    hasHeartRate,
+    avgHeartRate,
+  } = useMemo(() => {
+    const filteredRuns =
+      year === TOTAL_FILTER_KEY
+        ? runs
+        : runs.filter((run) => run.start_date_local.slice(0, 4) === year);
+
+    let distanceSum = 0;
+    let maxStreak = 0;
+    let elevationSum = 0;
+    let heartRateSum = 0;
+    let heartRateCount = 0;
+    let totalMetersAvail = 0;
+    let totalSecondsAvail = 0;
+
+    for (const run of filteredRuns) {
+      distanceSum += run.distance || 0;
+      elevationSum += run.elevation_gain || 0;
+      if (run.average_speed && shouldIncludeActivityInAveragePace(run)) {
+        totalMetersAvail += run.distance || 0;
+        totalSecondsAvail += (run.distance || 0) / run.average_speed;
+      }
+      if (run.average_heartrate) {
+        heartRateSum += run.average_heartrate;
+        heartRateCount += 1;
+      }
+      if (run.streak && run.streak > maxStreak) {
+        maxStreak = run.streak;
+      }
     }
-    if (run.average_heartrate) {
-      heartRate += run.average_heartrate;
-    } else {
-      heartRateNullCount++;
-    }
-    if (run.streak) {
-      streak = Math.max(streak, run.streak);
-    }
-  });
-  sumDistance = parseFloat((sumDistance / M_TO_DIST).toFixed(1));
-  const sumElevationGainStr = (sumElevationGain * M_TO_ELEV).toFixed(0);
-  const avgPace = formatPace(totalMetersAvail / totalSecondsAvail);
-  const hasHeartRate = !(heartRate === 0);
-  const avgHeartRate = (heartRate / (runs.length - heartRateNullCount)).toFixed(
-    0
-  );
+
+    return {
+      runCount: filteredRuns.length,
+      sumDistance: parseFloat((distanceSum / M_TO_DIST).toFixed(1)),
+      sumElevationGainStr: (elevationSum * M_TO_ELEV).toFixed(0),
+      avgPace: formatPace(totalMetersAvail / totalSecondsAvail),
+      streak: maxStreak,
+      hasHeartRate: heartRateCount > 0,
+      avgHeartRate:
+        heartRateCount > 0 ? (heartRateSum / heartRateCount).toFixed(0) : '0',
+    };
+  }, [runs, year]);
   const displayYearLabel = year === TOTAL_FILTER_KEY ? labels.totalLabel : year;
   const journeyDescription =
     year === TOTAL_FILTER_KEY ? '' : ` ${labels.journeyLabel}`;
@@ -245,7 +256,7 @@ const YearStat = ({
     <div className="cursor-pointer" onClick={() => onClick(year)}>
       <section ref={anchorRef} {...eventHandlers}>
         <Stat value={displayYearLabel} description={journeyDescription} />
-        <Stat value={runs.length} description={` ${labels.runsLabel}`} />
+        <Stat value={runCount} description={` ${labels.runsLabel}`} />
         <Stat value={sumDistance} description={` ${DIST_UNIT}`} />
         {SHOW_ELEVATION_GAIN && (
           <Stat

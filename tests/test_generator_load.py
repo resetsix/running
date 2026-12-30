@@ -13,6 +13,7 @@ from gen_svg import tracks_for_year, year_title_for_sport
 from generator.db import Activity
 from gpxtrackposter.circular_drawer import month_name_for_language
 from gpxtrackposter.poster import Poster
+from gpxtrackposter.year_summary_drawer import YearSummaryDrawer
 from repair_route_regression import (
     TARGET_SPIKE_BLOCK,
     elevation_gain,
@@ -222,6 +223,93 @@ class SvgYearFilteringTest(unittest.TestCase):
         self.assertEqual(
             "2023 Cycling", year_title_for_sport(2023, "cycling", "en")
         )
+
+    def test_year_summary_excludes_2026_runs_slower_than_nine_min_pace(self):
+        poster = Poster()
+        poster.sport_type = "running"
+        drawer = YearSummaryDrawer(poster)
+        tracks = [
+            SimpleNamespace(
+                start_time_local=datetime.datetime(2026, 5, 1, 8, 0, 0),
+                start_time=datetime.datetime(2026, 5, 1, 8, 0, 0),
+                end_time=datetime.datetime(2026, 5, 1, 8, 25, 0),
+                length=5_000.0,
+                type="running",
+                average_heartrate=None,
+                moving_dict={
+                    "moving_time": datetime.timedelta(minutes=25),
+                    "average_speed": 5_000.0 / (25 * 60),
+                },
+            ),
+            SimpleNamespace(
+                start_time_local=datetime.datetime(2026, 6, 1, 8, 0, 0),
+                start_time=datetime.datetime(2026, 6, 1, 8, 0, 0),
+                end_time=datetime.datetime(2026, 6, 1, 8, 27, 0),
+                length=3_000.0,
+                type="running",
+                average_heartrate=None,
+                moving_dict={
+                    "moving_time": datetime.timedelta(minutes=27),
+                    "average_speed": 3_000.0 / (27 * 60),
+                },
+            ),
+            SimpleNamespace(
+                start_time_local=datetime.datetime(2026, 6, 8, 8, 0, 0),
+                start_time=datetime.datetime(2026, 6, 8, 8, 0, 0),
+                end_time=datetime.datetime(2026, 6, 8, 8, 33, 0),
+                length=3_000.0,
+                type="running",
+                average_heartrate=None,
+                moving_dict={
+                    "moving_time": datetime.timedelta(minutes=33),
+                    "average_speed": 3_000.0 / (33 * 60),
+                },
+            ),
+        ]
+
+        stats = drawer._calculate_stats(tracks)
+
+        # Total distance/time/count still include all 3 runs, while avg_pace
+        # excludes only the 11'00"/km run (> 9'00"/km) and keeps 5'00" + 9'00".
+        self.assertEqual(3, stats["total_runs"])
+        self.assertAlmostEqual(11.0, stats["total_distance"])
+        self.assertEqual((25 + 27 + 33) * 60, stats["total_time"])
+        self.assertEqual("6'30\"", stats["avg_pace"])
+
+    def test_year_summary_keeps_slow_pace_for_non_2026_and_walking(self):
+        poster = Poster()
+        poster.sport_type = "all"
+        drawer = YearSummaryDrawer(poster)
+        tracks = [
+            SimpleNamespace(
+                start_time_local=datetime.datetime(2026, 6, 20, 8, 0, 0),
+                start_time=datetime.datetime(2026, 6, 20, 8, 0, 0),
+                end_time=datetime.datetime(2026, 6, 20, 8, 36, 0),
+                length=3_000.0,
+                type="walking",
+                average_heartrate=None,
+                moving_dict={
+                    "moving_time": datetime.timedelta(minutes=36),
+                    "average_speed": 3_000.0 / (36 * 60),
+                },
+            ),
+            SimpleNamespace(
+                start_time_local=datetime.datetime(2025, 6, 20, 8, 0, 0),
+                start_time=datetime.datetime(2025, 6, 20, 8, 0, 0),
+                end_time=datetime.datetime(2025, 6, 20, 8, 30, 0),
+                length=3_000.0,
+                type="running",
+                average_heartrate=None,
+                moving_dict={
+                    "moving_time": datetime.timedelta(minutes=30),
+                    "average_speed": 3_000.0 / (30 * 60),
+                },
+            ),
+        ]
+
+        stats = drawer._calculate_stats(tracks)
+
+        self.assertEqual("11'00\"", stats["avg_pace"])
 
 
 class TargetGpxRepairTest(unittest.TestCase):

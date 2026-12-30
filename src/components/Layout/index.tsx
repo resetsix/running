@@ -7,18 +7,26 @@ import useLabels from '@/hooks/useLabels';
 
 interface LayoutProps extends React.PropsWithChildren {
   flushBottom?: boolean;
-  headerCenter?: React.ReactNode;
+  hideHeader?: boolean;
   stickyHeader?: boolean;
 }
 
 const Layout = ({
   children,
   flushBottom = false,
-  headerCenter,
+  hideHeader = false,
   stickyHeader = true,
 }: LayoutProps) => {
   const { siteTitle, description } = useSiteMetadata();
   const labels = useLabels();
+
+  const contentClassName = hideHeader
+    ? flushBottom
+      ? 'mx-auto max-w-screen-2xl px-4 pb-0 lg:flex lg:items-start lg:px-16 lg:pb-0'
+      : 'mx-auto mb-16 max-w-screen-2xl px-4 lg:flex lg:items-start lg:px-16'
+    : flushBottom
+      ? 'mx-auto max-w-screen-2xl p-4 pb-0 lg:flex lg:p-16 lg:pb-0'
+      : 'mx-auto mb-16 max-w-screen-2xl p-4 lg:flex lg:p-16';
 
   return (
     <>
@@ -32,16 +40,8 @@ const Layout = ({
           content="width=device-width, initial-scale=1, shrink-to-fit=no"
         />
       </Helmet>
-      <Header center={headerCenter} sticky={stickyHeader} />
-      <div
-        className={
-          flushBottom
-            ? 'mx-auto max-w-screen-2xl p-4 pb-0 lg:flex lg:p-16 lg:pb-0'
-            : 'mx-auto mb-16 max-w-screen-2xl p-4 lg:flex lg:p-16'
-        }
-      >
-        {children}
-      </div>
+      {!hideHeader && <Header sticky={stickyHeader} />}
+      <div className={contentClassName}>{children}</div>
     </>
   );
 };
@@ -49,7 +49,7 @@ const Layout = ({
 Layout.propTypes = {
   children: PropTypes.node.isRequired,
   flushBottom: PropTypes.bool,
-  headerCenter: PropTypes.node,
+  hideHeader: PropTypes.bool,
   stickyHeader: PropTypes.bool,
 };
 

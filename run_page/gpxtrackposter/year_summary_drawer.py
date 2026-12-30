@@ -6,7 +6,11 @@ from collections import defaultdict
 import svgwrite
 
 from .tracks_drawer import TracksDrawer
+from .utils import get_normalized_sport_type
 from .xy import XY
+
+AVERAGE_PACE_EXCLUDED_YEAR = 2026
+AVERAGE_PACE_MAX_SECONDS_PER_KM = 9 * 60
 
 
 class YearSummaryDrawer(TracksDrawer):
@@ -277,7 +281,7 @@ class YearSummaryDrawer(TracksDrawer):
         footer_y = dots_last_row_center + 3
         dr.add(
             dr.text(
-                f"running_page/{self.year}",
+                f"追风赶月莫停留/{self.year}",
                 insert=(left_margin, footer_y),
                 fill=dim_color,
                 style="font-size:7px; font-family:Arial;",
@@ -317,6 +321,8 @@ class YearSummaryDrawer(TracksDrawer):
 
         total_distance_m = sum(t.length for t in tracks)
         total_time_s = 0
+        pace_distance_m = 0.0
+        pace_time_s = 0.0
         longest_run_m = 0
         heart_rates = []
 
@@ -338,25 +344,31 @@ class YearSummaryDrawer(TracksDrawer):
                 stats["10k_count"] += 1
 
             # Calculate total moving time
+            track_time_s = 0.0
             if t.moving_dict and "moving_time" in t.moving_dict:
                 moving_time = t.moving_dict["moving_time"]
                 if isinstance(moving_time, datetime.timedelta):
-                    total_time_s += moving_time.total_seconds()
+                    track_time_s = moving_time.total_seconds()
                 else:
-                    total_time_s += float(moving_time)
+                    track_time_s = float(moving_time)
             elif t.end_time and t.start_time:
                 if isinstance(t.end_time, datetime.datetime) and isinstance(
                     t.start_time, datetime.datetime
                 ):
-                    total_time_s += (t.end_time - t.start_time).total_seconds()
+                    track_time_s = (t.end_time - t.start_time).total_seconds()
+
+            total_time_s += track_time_s
+            if self._should_include_in_avg_pace(t, track_time_s):
+                pace_distance_m += t.length
+                pace_time_s += track_time_s
 
         stats["total_distance"] = self.poster.m2u(total_distance_m)
         stats["total_time"] = total_time_s
         stats["longest_run"] = self.poster.m2u(longest_run_m)
 
         # Calculate average pace (min per Unit)
-        if total_distance_m > 0 and total_time_s > 0:
-            pace_s_per_unit = total_time_s / self.poster.m2u(total_distance_m)
+        if pace_distance_m > 0 and pace_time_s > 0:
+            pace_s_per_unit = pace_time_s / self.poster.m2u(pace_distance_m)
             pace_min = int(pace_s_per_unit // 60)
             pace_sec = int(pace_s_per_unit % 60)
             stats["avg_pace"] = f"{pace_min}'{pace_sec:02d}\""
@@ -368,6 +380,38 @@ class YearSummaryDrawer(TracksDrawer):
             stats["avg_heartrate"] = round(sum(heart_rates) / len(heart_rates))
 
         return stats
+
+    def _should_include_in_avg_pace(self, track, track_time_s: float) -> bool:
+        if track.start_time_local.year != AVERAGE_PACE_EXCLUDED_YEAR:
+            return True
+
+        raw_type = getattr(track, "type", None)
+        normalized_type = (
+            get_normalized_sport_type(raw_type) if raw_type is not None else None
+        )
+        is_running = (
+            isinstance(normalized_type, str)
+            and normalized_type.lower().replace(" ", "").replace("_", "").replace("-", "")
+            in {"run", "running", "virtualrun"}
+        ) or (normalized_type is None and self.poster.sport_type == "running")
+        if not is_running:
+            return True
+
+        pace_s_per_km = None
+        avg_speed = (
+            track.moving_dict.get("average_speed")
+            if getattr(track, "moving_dict", None)
+            else None
+        )
+        if avg_speed and avg_speed > 0:
+            pace_s_per_km = 1000.0 / float(avg_speed)
+        elif track.length > 0 and track_time_s > 0:
+            pace_s_per_km = track_time_s / (track.length / 1000.0)
+
+        return (
+            pace_s_per_km is None
+            or pace_s_per_km <= AVERAGE_PACE_MAX_SECONDS_PER_KM
+        )
 
     def _calculate_streak(self, tracks):
         """Calculate the longest running streak in days"""

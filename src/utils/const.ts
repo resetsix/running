@@ -61,9 +61,9 @@ const USE_ANIMATION_FOR_GRID = false;
 const TOTAL_FILTER_KEY = 'Total';
 const CHINESE_INFO_MESSAGE = (yearLength: number, year: string): string => {
   if (year === TOTAL_FILTER_KEY) {
-    return `记录自己跑步 ${yearLength} 年了，下面列表展示的是总览数据`;
+    return `记录跑步，已持续${yearLength}年 下面列表展示的是总览数据`;
   }
-  return `记录自己跑步 ${yearLength} 年了，下面列表展示的是 ${year} 年的数据`;
+  return `记录跑步，已持续${yearLength}年 下面列表展示的是 ${year} 年的数据`;
 };
 const ENGLISH_INFO_MESSAGE = (yearLength: number, year: string): string =>
   year === TOTAL_FILTER_KEY
@@ -85,7 +85,9 @@ const getUIText = (language: Language) => {
   const yearFilterLabel = isChinese ? '年份' : 'Year';
   const cityFilterLabel = isChinese ? '城市' : 'City';
   const periodFilterLabel = isChinese ? '时段' : 'Title';
-  const runningHeatmapLabel = isChinese ? '运动热力图' : 'Activity Heatmap';
+  const runningHeatmapLabel = isChinese
+    ? '运动路径热力图'
+    : 'Activity Route Heatmap';
   const journeyLabel = isChinese ? '年度' : 'Journey';
   const runsLabel = isChinese ? '次跑步' : 'Runs';
   const avgPaceLabel = isChinese ? '平均配速' : 'Avg Pace';
@@ -125,6 +127,12 @@ const getUIText = (language: Language) => {
   const fitMapTitle = isChinese
     ? '将地图定位到当前热力路线范围'
     : 'Fit the map to the current route bounds';
+  const fitMapAllTitle = isChinese
+    ? '显示全部路线范围（含跨城轨迹）'
+    : 'Show all routes (including distant runs)';
+  const fitMapClusterTitle = isChinese
+    ? '聚焦主要跑步区域'
+    : 'Focus on main running area';
   const fullMarathonRunTitle = isChinese ? '全程马拉松' : 'Full Marathon';
   const halfMarathonRunTitle = isChinese ? '半程马拉松' : 'Half Marathon';
   const lateNightRunTitle = isChinese ? '深夜跑步' : 'Late Night Run';
@@ -169,7 +177,7 @@ const getUIText = (language: Language) => {
   const paceMinutesLabel = isChinese ? '分' : 'min';
   const locationInfoMessages = isChinese
     ? ([
-        '跑过了一些地方，希望随着时间推移，点亮的地方越来越多。',
+        '跑过一些地方，希望随着时间推移，点亮的地方越来越多。',
         '不要停下来，不要停下奔跑的脚步。',
         '别再说明天，就从今天开始。',
       ] as const)
@@ -281,6 +289,8 @@ const getUIText = (language: Language) => {
     switchToLightThemeLabel,
     fitMapLabel,
     fitMapTitle,
+    fitMapAllTitle,
+    fitMapClusterTitle,
     runTitles,
     activityTypes,
     activityTotal,

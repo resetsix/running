@@ -13,7 +13,15 @@ const PERIOD_TIME_RANGES: Record<string, string> = {
   night_run: '20:00-23:59',
 };
 
-const PeriodStat = ({ onClick }: { onClick: (_period: string) => void }) => {
+const PeriodStat = ({
+  onClick,
+  flashKey = null,
+  flashNonce = 0,
+}: {
+  onClick: (_period: string) => void;
+  flashKey?: string | null;
+  flashNonce?: number;
+}) => {
   const labels = useLabels();
   const { runPeriod } = useActivities();
 
@@ -22,16 +30,24 @@ const PeriodStat = ({ onClick }: { onClick: (_period: string) => void }) => {
   return (
     <div className="cursor-pointer">
       <section>
-        {periodArr.map(([period, times]) => (
-          <Stat
-            key={period}
-            value={getLocalizedRunTitle(period, labels)}
-            description={` ${times} ${labels.runOccurrencesLabel}`}
-            aside={PERIOD_TIME_RANGES[period]}
-            citySize={3}
-            onClick={() => onClick(period)}
-          />
-        ))}
+        {periodArr.map(([period, times]) => {
+          const isFlashing = flashKey === period;
+          return (
+            <div
+              key={isFlashing ? `${period}-${flashNonce}` : period}
+              data-flashing={isFlashing || undefined}
+              className={isFlashing ? 'return-flash-item' : undefined}
+            >
+              <Stat
+                value={getLocalizedRunTitle(period, labels)}
+                description={` ${times} ${labels.runOccurrencesLabel}`}
+                aside={PERIOD_TIME_RANGES[period]}
+                citySize={3}
+                onClick={() => onClick(period)}
+              />
+            </div>
+          );
+        })}
       </section>
       <hr />
     </div>

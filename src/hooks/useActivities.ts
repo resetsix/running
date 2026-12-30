@@ -10,10 +10,10 @@ import {
 import { COUNTRY_STANDARDIZATION } from '@/static/city';
 import { filterVisibleActivities } from '@/utils/activityVisibility';
 
-const visibleActivities = dedupeKeepGpxActivities(
+export const visibleActivities = dedupeKeepGpxActivities(
   filterVisibleActivities(rawActivities as Activity[])
 );
-const runningActivities = visibleActivities.filter(
+export const runningActivities = visibleActivities.filter(
   (activity) => normalizeActivitySportType(activity.type) === 'running'
 );
 
