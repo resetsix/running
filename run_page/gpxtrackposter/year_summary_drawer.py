@@ -391,7 +391,10 @@ class YearSummaryDrawer(TracksDrawer):
         )
         is_running = (
             isinstance(normalized_type, str)
-            and normalized_type.lower().replace(" ", "").replace("_", "").replace("-", "")
+            and normalized_type.lower()
+            .replace(" ", "")
+            .replace("_", "")
+            .replace("-", "")
             in {"run", "running", "virtualrun"}
         ) or (normalized_type is None and self.poster.sport_type == "running")
         if not is_running:
@@ -408,10 +411,7 @@ class YearSummaryDrawer(TracksDrawer):
         elif track.length > 0 and track_time_s > 0:
             pace_s_per_km = track_time_s / (track.length / 1000.0)
 
-        return (
-            pace_s_per_km is None
-            or pace_s_per_km <= AVERAGE_PACE_MAX_SECONDS_PER_KM
-        )
+        return pace_s_per_km is None or pace_s_per_km <= AVERAGE_PACE_MAX_SECONDS_PER_KM
 
     def _calculate_streak(self, tracks):
         """Calculate the longest running streak in days"""

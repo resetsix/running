@@ -220,9 +220,7 @@ class SvgYearFilteringTest(unittest.TestCase):
 
     def test_year_title_uses_sport_context(self):
         self.assertEqual("2023 活动", year_title_for_sport(2023, "all", "zh_CN"))
-        self.assertEqual(
-            "2023 Cycling", year_title_for_sport(2023, "cycling", "en")
-        )
+        self.assertEqual("2023 Cycling", year_title_for_sport(2023, "cycling", "en"))
 
     def test_year_summary_excludes_2026_runs_slower_than_nine_min_pace(self):
         poster = Poster()

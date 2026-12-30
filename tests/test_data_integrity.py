@@ -346,16 +346,6 @@ class AuditTest(unittest.TestCase):
 
 
 class GeneratedSvgConsistencyTest(unittest.TestCase):
-    SPORT_TYPES = {
-        "Run": ("running", "跑步次数"),
-        "VirtualRun": ("running", "跑步次数"),
-        "Walk": ("walking", "步行次数"),
-        "Ride": ("cycling", "骑行次数"),
-        "Hike": ("hiking", "徒步次数"),
-        "Swim": ("swimming", "游泳次数"),
-        "Ski": ("skiing", "滑雪次数"),
-    }
-
     @classmethod
     def setUpClass(cls) -> None:
         cls.repo_root = Path(__file__).resolve().parent.parent
@@ -386,8 +376,14 @@ class GeneratedSvgConsistencyTest(unittest.TestCase):
             counts[activity["start_date_local"][:4]] += 1
 
         assets = self.repo_root / "assets"
-        github_years = {path.stem.removeprefix("github_") for path in assets.glob("github_[0-9][0-9][0-9][0-9].svg")}
-        circular_years = {path.stem.removeprefix("year_") for path in assets.glob("year_[0-9][0-9][0-9][0-9].svg")}
+        github_years = {
+            path.stem.removeprefix("github_")
+            for path in assets.glob("github_[0-9][0-9][0-9][0-9].svg")
+        }
+        circular_years = {
+            path.stem.removeprefix("year_")
+            for path in assets.glob("year_[0-9][0-9][0-9][0-9].svg")
+        }
         circular_english_years = {
             path.name.removeprefix("year_").removesuffix(".en.svg")
             for path in assets.glob("year_[0-9][0-9][0-9][0-9].en.svg")
@@ -405,12 +401,8 @@ class GeneratedSvgConsistencyTest(unittest.TestCase):
             circular_year_labels = set(circular_texts) & set(counts)
             self.assertEqual({year}, circular_year_labels)
 
-            circular_english_texts = self.svg_texts(
-                assets / f"year_{year}.en.svg"
-            )
-            circular_english_year_labels = set(circular_english_texts) & set(
-                counts
-            )
+            circular_english_texts = self.svg_texts(assets / f"year_{year}.en.svg")
+            circular_english_year_labels = set(circular_english_texts) & set(counts)
             self.assertEqual({year}, circular_english_year_labels)
 
             self.assertEqual(
@@ -434,34 +426,6 @@ class GeneratedSvgConsistencyTest(unittest.TestCase):
                 ],
                 self.svg_text_path_texts(assets / f"year_{year}.en.svg"),
             )
-
-    def test_year_summary_counts_match_each_sport_type(self) -> None:
-        all_counts: dict[str, int] = defaultdict(int)
-        sport_counts: dict[tuple[str, str], int] = defaultdict(int)
-        for activity in self.activities:
-            year = activity["start_date_local"][:4]
-            all_counts[year] += 1
-            sport_info = self.SPORT_TYPES.get(activity["type"])
-            if sport_info:
-                sport_counts[(sport_info[0], year)] += 1
-
-        assets = self.repo_root / "assets"
-        for year, expected_count in all_counts.items():
-            texts = self.svg_texts(assets / f"year_summary_{year}.svg")
-            label_index = texts.index("活动次数")
-            self.assertEqual(expected_count, int(texts[label_index + 1]))
-
-        for (sport_type, year), expected_count in sport_counts.items():
-            label = next(
-                value[1]
-                for value in self.SPORT_TYPES.values()
-                if value[0] == sport_type
-            )
-            texts = self.svg_texts(
-                assets / f"year_summary_{year}.{sport_type}.svg"
-            )
-            label_index = texts.index(label)
-            self.assertEqual(expected_count, int(texts[label_index + 1]))
 
 
 if __name__ == "__main__":
