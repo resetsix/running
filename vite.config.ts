@@ -91,30 +91,6 @@ export default defineConfig({
       output: {
         manualChunks: (id: string) => {
           if (id.includes('node_modules')) {
-            if (
-              id.includes('mapbox-gl') ||
-              id.includes('react-map-gl') ||
-              id.includes('@mapbox') ||
-              id.includes('@math.gl')
-            ) {
-              return 'mapbox-vendor';
-            }
-            if (
-              id.includes('recharts') ||
-              id.includes('d3-') ||
-              id.includes('lodash') ||
-              id.includes('rc-virtual-list')
-            ) {
-              return 'charts-vendor';
-            }
-            if (
-              id.includes('/react/') ||
-              id.includes('/react-dom/') ||
-              id.includes('react-router') ||
-              id.includes('scheduler')
-            ) {
-              return 'react-vendor';
-            }
             return 'vendors';
           } else {
             for (const item of individuallyPackages) {
