@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 const owner = process.env.RUNNING_PAGE_OWNER || 'resetsix';
-const repo = process.env.RUNNING_PAGE_REPO || 'running_page';
+const repo = process.env.RUNNING_PAGE_REPO || 'running';
 const workflow = process.env.RUNNING_PAGE_WORKFLOW || 'run_data_sync.yml';
 const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
 const trigger =
@@ -56,7 +56,7 @@ async function main() {
   if (trigger) {
     await github(`${workflowPath}/dispatches`, {
       method: 'POST',
-      body: JSON.stringify({ ref: 'master' }),
+      body: JSON.stringify({ ref: 'main' }),
       headers: { 'Content-Type': 'application/json' },
     });
     console.log('workflow_dispatch requested');

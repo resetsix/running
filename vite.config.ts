@@ -6,12 +6,7 @@ import svgr from 'vite-plugin-svgr';
 import tailwindcss from '@tailwindcss/vite';
 
 // The following are known larger packages or packages that can be loaded asynchronously.
-const individuallyPackages = [
-  'activities',
-  'github.svg',
-  'grid.svg',
-  'mol.svg',
-];
+const individuallyPackages = ['activities'];
 
 const colorClassMapping: { [key: string]: string } = {
   // Background

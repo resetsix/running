@@ -1,9 +1,8 @@
 # Run Data Sync watchdog
 
-`resetsix/running_page` is a public fork, so GitHub can mark scheduled workflows as
-`disabled_fork`. When that happens, the fork's own scheduled workflow stops running.
-Use this watchdog from a non-fork repository or any external cron host to keep
-`run_data_sync.yml` active.
+`resetsix/running` can use this watchdog from another repository or any external cron
+host to keep `run_data_sync.yml` active if GitHub disables scheduled workflows after
+inactivity.
 
 ## One-off local recovery
 
@@ -16,7 +15,7 @@ GITHUB_TOKEN=$(gh auth token) TRIGGER_RUN=true node scripts/ensure-run-data-sync
 
 Create a small private, non-fork repository such as `running-page-watchdog`, add a
 repository secret named `RUNNING_PAGE_PAT`, and store a fine-grained token that can
-read/write Actions for `resetsix/running_page`. Then add this workflow there:
+read/write Actions for `resetsix/running`. Then add this workflow there:
 
 ```yaml
 name: Running page workflow watchdog
@@ -41,7 +40,7 @@ jobs:
           TRIGGER_RUN: ${{ github.event.inputs.trigger_run || 'false' }}
         run: |
           set -euo pipefail
-          workflow='repos/resetsix/running_page/actions/workflows/run_data_sync.yml'
+          workflow='repos/resetsix/running/actions/workflows/run_data_sync.yml'
           state=$(gh api "$workflow" --jq .state)
           echo "run_data_sync.yml state: $state"
           if [ "$state" != "active" ]; then
@@ -49,7 +48,7 @@ jobs:
             echo "enabled run_data_sync.yml"
           fi
           if [ "$TRIGGER_RUN" = "true" ]; then
-            gh workflow run run_data_sync.yml --repo resetsix/running_page --ref master
+            gh workflow run run_data_sync.yml --repo resetsix/running --ref main
           fi
 ```
 
