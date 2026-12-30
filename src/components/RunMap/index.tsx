@@ -183,19 +183,6 @@ const RunMap = ({
   const mapboxLanguageControlRef = useRef<MapboxLanguage | null>(null);
   const hasWarnedMapboxLanguageRef = useRef(false);
 
-  // Sync camera imperatively before paint when target bounds or explicit fit request changes
-  useLayoutEffect(() => {
-    const nextIsBig = (targetViewState.zoom ?? 0) <= 3;
-    setIsBigMap((prev) => (prev === nextIsBig ? prev : nextIsBig));
-    const map = mapRef.current?.getMap();
-    if (!map) return;
-    hasAppliedInitialCameraRef.current = true;
-    map.jumpTo({
-      center: [targetViewState.longitude ?? 0, targetViewState.latitude ?? 0],
-      zoom: targetViewState.zoom ?? 3,
-    });
-  }, [targetViewState, cameraVersion]);
-
   const currentMapTheme = useMapTheme();
   const themeChangeCounter = useThemeChangeCounter();
 
@@ -458,20 +445,10 @@ const RunMap = ({
     [allYears]
   );
 
-  // Memoized paint presets shared across active/hidden year layers
-  const yearOutdoorActivePaint = useMemo(
-    () => ({
-      'line-color': ['get', 'color'] as any,
-      'line-width': activeLineWidth,
-      'line-dasharray': dash,
-      'line-opacity': activeOutdoorOpacity,
-      'line-opacity-transition': ZERO_OPACITY_TRANSITION,
-      'line-blur': 1,
-    }),
-    [activeLineWidth, activeOutdoorOpacity, dash]
-  );
-
-  const yearOutdoorHiddenPaint = useMemo(
+  // Static base paint objects (initial line-opacity: 0). Opacity is switched
+  // imperatively inside a single commit-phase useLayoutEffect alongside map.jumpTo
+  // so react-map-gl never mutates live WebGL layers during React's render phase.
+  const yearOutdoorBasePaint = useMemo(
     () => ({
       'line-color': ['get', 'color'] as any,
       'line-width': activeLineWidth,
@@ -483,19 +460,7 @@ const RunMap = ({
     [activeLineWidth, dash]
   );
 
-  const yearIndoorActivePaint = useMemo(
-    () => ({
-      'line-color': ['get', 'color'] as any,
-      'line-width': activeLineWidth,
-      'line-dasharray': [4, 3],
-      'line-opacity': activeIndoorOpacity,
-      'line-opacity-transition': ZERO_OPACITY_TRANSITION,
-      'line-blur': 1,
-    }),
-    [activeIndoorOpacity, activeLineWidth]
-  );
-
-  const yearIndoorHiddenPaint = useMemo(
+  const yearIndoorBasePaint = useMemo(
     () => ({
       'line-color': ['get', 'color'] as any,
       'line-width': activeLineWidth,
@@ -509,6 +474,115 @@ const RunMap = ({
 
   // Fallback filter layers for non-year filters (city / period / single run selection)
   const useCustomFilterLayer = activeYearFilter === null;
+
+  const committedVisibilityRef = useRef({
+    activeYearFilter,
+    useCustomFilterLayer,
+    activeOutdoorOpacity,
+    activeIndoorOpacity,
+  });
+  const prevCameraKeyRef = useRef<{
+    target: IViewState;
+    version: number;
+  } | null>(null);
+
+  const applyLayerOpacities = useCallback(
+    (map: MapInstance) => {
+      if (!map.getStyle()) return;
+      const {
+        activeYearFilter: committedYear,
+        useCustomFilterLayer: useCustom,
+        activeOutdoorOpacity: outdoorOp,
+        activeIndoorOpacity: indoorOp,
+      } = committedVisibilityRef.current;
+
+      const setLayerOpacityIfChanged = (
+        layerId: string,
+        nextOpacity: number
+      ) => {
+        if (!map.getLayer(layerId)) return;
+        if (map.getPaintProperty(layerId, 'line-opacity') !== nextOpacity) {
+          map.setPaintProperty(layerId, 'line-opacity', nextOpacity);
+        }
+      };
+
+      for (const def of yearLayerDefs) {
+        const isActive =
+          !useCustom &&
+          (committedYear === TOTAL_FILTER_KEY || committedYear === def.year);
+        setLayerOpacityIfChanged(def.outdoorId, isActive ? outdoorOp : 0);
+        setLayerOpacityIfChanged(def.indoorId, isActive ? indoorOp : 0);
+      }
+
+      setLayerOpacityIfChanged('runs-filtered', useCustom ? outdoorOp : 0);
+      setLayerOpacityIfChanged(
+        'runs-filtered-indoor',
+        useCustom ? indoorOp : 0
+      );
+    },
+    [yearLayerDefs]
+  );
+
+  // Atomic commit-phase transaction: update layer visibility and camera together
+  // before WebGL renders the next frame, eliminating route/camera tearing.
+  useLayoutEffect(() => {
+    committedVisibilityRef.current = {
+      activeYearFilter,
+      useCustomFilterLayer,
+      activeOutdoorOpacity,
+      activeIndoorOpacity,
+    };
+
+    const cameraChanged =
+      prevCameraKeyRef.current === null ||
+      prevCameraKeyRef.current.target !== targetViewState ||
+      prevCameraKeyRef.current.version !== cameraVersion;
+
+    if (cameraChanged) {
+      const nextIsBig = (targetViewState.zoom ?? 0) <= 3;
+      setIsBigMap((prev) => (prev === nextIsBig ? prev : nextIsBig));
+    }
+
+    const map = mapRef.current?.getMap();
+    if (!map) return;
+
+    applyLayerOpacities(map);
+
+    if (cameraChanged) {
+      prevCameraKeyRef.current = {
+        target: targetViewState,
+        version: cameraVersion,
+      };
+      hasAppliedInitialCameraRef.current = true;
+      map.jumpTo({
+        center: [targetViewState.longitude ?? 0, targetViewState.latitude ?? 0],
+        zoom: targetViewState.zoom ?? 3,
+      });
+    }
+  }, [
+    mapReady,
+    activeYearFilter,
+    useCustomFilterLayer,
+    activeOutdoorOpacity,
+    activeIndoorOpacity,
+    targetViewState,
+    cameraVersion,
+    applyLayerOpacities,
+  ]);
+
+  // Restore committed layer opacities whenever layers are added or style reloads (e.g. theme switch).
+  useEffect(() => {
+    if (!mapReady || !mapRef.current) return;
+    const map = mapRef.current.getMap();
+    if (!map) return;
+
+    const handleStyleData = () => applyLayerOpacities(map);
+    applyLayerOpacities(map);
+    map.on('styledata', handleStyleData);
+    return () => {
+      map.off('styledata', handleStyleData);
+    };
+  }, [mapReady, applyLayerOpacities]);
 
   const customOutdoorFilter = useMemo(
     (): any =>
@@ -728,52 +802,37 @@ const RunMap = ({
           maxzoom={18}
           tolerance={0.45}
         >
-          {yearLayerDefs.flatMap((def) => {
-            const isActive =
-              activeYearFilter === TOTAL_FILTER_KEY ||
-              activeYearFilter === def.year;
-            return [
-              <Layer
-                key={def.outdoorId}
-                id={def.outdoorId}
-                source="data"
-                type="line"
-                paint={
-                  isActive ? yearOutdoorActivePaint : yearOutdoorHiddenPaint
-                }
-                layout={LINE_LAYOUT}
-                filter={def.outdoorFilter}
-              />,
-              <Layer
-                key={def.indoorId}
-                id={def.indoorId}
-                source="data"
-                type="line"
-                paint={isActive ? yearIndoorActivePaint : yearIndoorHiddenPaint}
-                layout={LINE_LAYOUT}
-                filter={def.indoorFilter}
-              />,
-            ];
-          })}
+          {yearLayerDefs.flatMap((def) => [
+            <Layer
+              key={def.outdoorId}
+              id={def.outdoorId}
+              source="data"
+              type="line"
+              paint={yearOutdoorBasePaint}
+              layout={LINE_LAYOUT}
+              filter={def.outdoorFilter}
+            />,
+            <Layer
+              key={def.indoorId}
+              id={def.indoorId}
+              source="data"
+              type="line"
+              paint={yearIndoorBasePaint}
+              layout={LINE_LAYOUT}
+              filter={def.indoorFilter}
+            />,
+          ])}
           <Layer
             id="runs-filtered"
             type="line"
-            paint={
-              useCustomFilterLayer
-                ? yearOutdoorActivePaint
-                : yearOutdoorHiddenPaint
-            }
+            paint={yearOutdoorBasePaint}
             layout={LINE_LAYOUT}
             filter={customOutdoorFilter}
           />
           <Layer
             id="runs-filtered-indoor"
             type="line"
-            paint={
-              useCustomFilterLayer
-                ? yearIndoorActivePaint
-                : yearIndoorHiddenPaint
-            }
+            paint={yearIndoorBasePaint}
             layout={LINE_LAYOUT}
             filter={customIndoorFilter}
           />

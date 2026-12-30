@@ -19,6 +19,8 @@
 }
 
 .yearToolbar {
+  display: flex;
+  align-items: center;
   width: 100%;
   overflow-x: auto;
   scrollbar-width: none;
@@ -69,7 +71,6 @@
   position: relative;
   cursor: pointer;
   padding: 0.5rem 0.4rem;
-  margin-top: 0.1rem;
   font-size: 1rem;
   text-align: center;
   color: var(--color-run-date);

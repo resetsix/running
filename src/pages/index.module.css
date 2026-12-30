@@ -29,7 +29,7 @@
 }
 
 .leftBrandHeaderCollapsed .leftBrandVisual {
-  height: 2.5rem;
+  height: 2.25rem;
 }
 
 .leftBrandLogoLink {
@@ -45,7 +45,7 @@
 }
 
 .leftBrandHeaderCollapsed .leftBrandLogoLink {
-  transform: translate3d(0, 2px, 0);
+  transform: translate3d(0, 0, 0);
 }
 
 .leftBrandLogo {
@@ -81,7 +81,7 @@
 }
 
 .leftBrandHeaderCollapsed .leftBrandTitle {
-  transform: translate3d(48px, -6.4px, 0) scale(0.5);
+  transform: translate3d(48px, -8.4px, 0) scale(0.5);
 }
 
 .leftBrandTitleLink {
@@ -100,6 +100,10 @@
 
 .leftBrandHeaderCollapsed .leftBrandDesc {
   margin-top: 0.5rem;
+}
+
+.leftBrandHeaderCollapsed .leftBrandDesc p {
+  line-height: 1.6;
 }
 
 .leftBrandDivider {

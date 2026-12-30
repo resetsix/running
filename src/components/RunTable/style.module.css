@@ -34,6 +34,8 @@
   background-color: var(--color-background);
   font-family: var(--font-mono);
   table-layout: auto;
+  border-collapse: separate;
+  border-spacing: 0;
   :is(thead) {
     color: var(--color-run-table-thead);
 
@@ -98,8 +100,17 @@
 
 .tableContainer {
   width: 100%;
-  overflow-x: auto;
-  contain: layout style;
+  contain: style;
+}
+
+@media only screen and (min-width: 1024px) {
+  .runTable :is(thead) :is(th) {
+    position: sticky;
+    top: 0;
+    z-index: 15;
+    padding: 0.75rem 0.5rem;
+    background-color: var(--color-background);
+  }
 }
 
 .runDate {

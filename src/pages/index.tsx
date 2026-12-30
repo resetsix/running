@@ -1,7 +1,7 @@
 import {
   Suspense,
   lazy,
-  startTransition,
+  useDeferredValue,
   useEffect,
   useLayoutEffect,
   useState,
@@ -265,6 +265,9 @@ const Index = () => {
     );
   }, [jumpMaxDate, runs]);
 
+  const deferredListYear = useDeferredValue(year);
+  const deferredTableRuns = useDeferredValue(tableRuns);
+
   const allGeoData = useMemo(() => {
     return geoJsonForRuns(activities, { simplifyMeters: 2 });
   }, [activities, themeChangeCounter]);
@@ -409,8 +412,6 @@ const Index = () => {
     (y: string) => {
       setReturnToTotal(null);
       pendingRestoreScrollYRef.current = null;
-      // Update tab highlight urgently so the GPU underline glides at frame 0,
-      // while deferring heavy table/stats/filter updates via startTransition.
       setYear(y);
 
       if (y === TOTAL_FILTER_KEY) {
@@ -420,11 +421,9 @@ const Index = () => {
         scrollToTopOnTotalRef.current = false;
       }
 
-      startTransition(() => {
-        setSelectedGeoData(null);
-        setCameraOverride(null);
-        changeByItem(y, 'year', filterYearRuns);
-      });
+      setSelectedGeoData(null);
+      setCameraOverride(null);
+      changeByItem(y, 'year', filterYearRuns);
     },
     [changeByItem]
   );
@@ -486,13 +485,11 @@ const Index = () => {
     scrollToTopOnTotalRef.current = false;
     pendingRestoreScrollYRef.current = targetScrollY;
     setReturnFlashTarget(flashInfo);
-    startTransition(() => {
-      setYear(TOTAL_FILTER_KEY);
-      setCurrentFilter({
-        item: TOTAL_FILTER_KEY,
-        type: 'year',
-        func: filterYearRuns,
-      });
+    setYear(TOTAL_FILTER_KEY);
+    setCurrentFilter({
+      item: TOTAL_FILTER_KEY,
+      type: 'year',
+      func: filterYearRuns,
     });
   }, [returnToTotal]);
 
@@ -517,8 +514,15 @@ const Index = () => {
     if (yearScrollRegionRef.current) {
       yearScrollRegionRef.current.scrollTop = 0;
     }
+    if (year === TOTAL_FILTER_KEY && scrollToTopOnTotalRef.current) {
+      scrollToTopOnTotalRef.current = false;
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }, [year]);
+
+  useLayoutEffect(() => {
     if (
-      year === TOTAL_FILTER_KEY &&
+      deferredListYear === TOTAL_FILTER_KEY &&
       pendingRestoreScrollYRef.current !== null
     ) {
       const targetScrollY = pendingRestoreScrollYRef.current;
@@ -526,11 +530,8 @@ const Index = () => {
       window.requestAnimationFrame(() => {
         window.scrollTo({ top: targetScrollY, behavior: 'auto' });
       });
-    } else if (year === TOTAL_FILTER_KEY && scrollToTopOnTotalRef.current) {
-      scrollToTopOnTotalRef.current = false;
-      window.scrollTo({ top: 0, behavior: 'auto' });
     }
-  }, [year]);
+  }, [deferredListYear]);
 
   const hasReturnBar = returnToTotal !== null;
 
@@ -595,7 +596,6 @@ const Index = () => {
 
       const actionsRowHeight = actionsRow.offsetHeight;
       const yearsRowHeight = yearsRow.offsetHeight;
-      const expandedHeight = actionsRowHeight + yearsRowHeight;
       const actionsWidth = actionsInner?.getBoundingClientRect().width ?? 0;
       const listDocTop = window.scrollY + listEl.getBoundingClientRect().top;
 
@@ -606,7 +606,7 @@ const Index = () => {
         ? actionsRowHeight + yearsInner.offsetTop + yearsInner.offsetHeight / 2
         : actionsRowHeight + yearsRowHeight / 2;
       const maxYearPush = Math.max(0, yearsCenterY - actionsCenterY);
-      const pushSpan = Math.max(1, expandedHeight - actionsRowHeight);
+      const pushSpan = Math.max(1, maxYearPush);
 
       const actionsClearance =
         actionsWidth > 0 ? Math.ceil(actionsWidth + 16) : 0;
@@ -1392,7 +1392,7 @@ const Index = () => {
           <Suspense
             fallback={<div className="text-center">{labels.loadingText}</div>}
           >
-            {year === TOTAL_FILTER_KEY ? (
+            {deferredListYear === TOTAL_FILTER_KEY ? (
               <SVGStat
                 onSelectRuns={handleSvgSelectRuns}
                 selectedRunIds={selectedSvgRunIds}
@@ -1410,7 +1410,7 @@ const Index = () => {
               />
             ) : (
               <RunTable
-                runs={tableRuns}
+                runs={deferredTableRuns}
                 locateActivity={locateActivity}
                 setActivity={setActivity}
                 runIndex={runIndex}
