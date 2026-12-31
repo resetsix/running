@@ -46,6 +46,8 @@ Import the GitHub repository into Netlify with these settings:
 - Branch to deploy: `main`
 - Build command: `pnpm build`
 - Publish directory: `dist`
+- Environment variables:
+  - `VITE_MAPBOX_TOKEN`: your Mapbox public token (`pk.*`) with URL restrictions enabled
 
 The repo already contains:
 
