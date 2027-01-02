@@ -1,6 +1,7 @@
 import {
   Suspense,
   lazy,
+  startTransition,
   useDeferredValue,
   useEffect,
   useLayoutEffect,
@@ -104,8 +105,6 @@ const Index = () => {
 
   const runListRef = useRef<HTMLDivElement>(null);
   const mapStageRef = useRef<HTMLDivElement>(null);
-  const mobileHeaderSlotRef = useRef<HTMLDivElement>(null);
-  const mobileHeaderRef = useRef<HTMLElement>(null);
   const leftColumnRef = useRef<HTMLDivElement>(null);
   const rightBarRef = useRef<HTMLDivElement>(null);
   const rightActionsRowRef = useRef<HTMLDivElement>(null);
@@ -130,11 +129,13 @@ const Index = () => {
   const [returnFlashTarget, setReturnFlashTarget] =
     useState<ReturnFlashTarget | null>(null);
   const [isLeftCollapsed, setIsLeftCollapsed] = useState(false);
-  const [isMobileCollapsed, setIsMobileCollapsed] = useState(false);
   const [viewportMetrics, setViewportMetrics] = useState(() => ({
     isDesktop: typeof window !== 'undefined' && window.innerWidth >= 1024,
     height: typeof window !== 'undefined' ? window.innerHeight : 900,
   }));
+  const [shouldMountMap, setShouldMountMap] = useState(
+    () => typeof window === 'undefined' || window.innerWidth >= 1024
+  );
   const [totalStickyTop, setTotalStickyTop] = useState(0);
   const [leftFitsViewport, setLeftFitsViewport] = useState(false);
 
@@ -319,31 +320,32 @@ const Index = () => {
   const isTotal = year === TOTAL_FILTER_KEY;
   const showLocationStat = isTotal || isBigMap;
 
-  // Keep the mobile header flow slot locked to the expanded header height so
-  // collapsing the fixed header causes zero document reflow and zero scroll-anchor oscillation.
-  useLayoutEffect(() => {
-    if (viewportMetrics.isDesktop || isMobileCollapsed) return;
-    const headerEl = mobileHeaderRef.current;
-    const slotEl = mobileHeaderSlotRef.current;
-    if (!headerEl || !slotEl) return;
+  // Defer eager Mapbox GL initialization on mobile until the offscreen map stage nears the viewport.
+  useEffect(() => {
+    if (shouldMountMap) return;
+    if (viewportMetrics.isDesktop || singleRunId !== null) {
+      setShouldMountMap(true);
+      return;
+    }
 
-    const syncSlotHeight = () => {
-      const height = Math.ceil(headerEl.getBoundingClientRect().height);
-      if (height > 0) {
-        slotEl.style.height = `${height}px`;
-      }
-    };
+    const stage = mapStageRef.current;
+    if (!stage || typeof IntersectionObserver === 'undefined') {
+      setShouldMountMap(true);
+      return;
+    }
 
-    syncSlotHeight();
-    const observer = new ResizeObserver(syncSlotHeight);
-    observer.observe(headerEl);
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setShouldMountMap(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '400px 0px' }
+    );
+    observer.observe(stage);
     return () => observer.disconnect();
-  }, [
-    viewportMetrics.isDesktop,
-    isMobileCollapsed,
-    language,
-    showLocationStat,
-  ]);
+  }, [shouldMountMap, singleRunId, viewportMetrics.isDesktop]);
 
   const [selectedGeoData, setSelectedGeoData] = useState<ReturnType<
     typeof geoJsonForRuns
@@ -446,10 +448,6 @@ const Index = () => {
 
   const changeYear = useCallback(
     (y: string) => {
-      setReturnToTotal(null);
-      pendingRestoreScrollYRef.current = null;
-      setYear(y);
-
       if (y === TOTAL_FILTER_KEY) {
         scrollToTopOnTotalRef.current = true;
         window.scrollTo({ top: 0, behavior: 'auto' });
@@ -457,9 +455,14 @@ const Index = () => {
         scrollToTopOnTotalRef.current = false;
       }
 
-      setSelectedGeoData(null);
-      setCameraOverride(null);
-      changeByItem(y, 'year', filterYearRuns);
+      pendingRestoreScrollYRef.current = null;
+      startTransition(() => {
+        setReturnToTotal(null);
+        setYear(y);
+        setSelectedGeoData(null);
+        setCameraOverride(null);
+        changeByItem(y, 'year', filterYearRuns);
+      });
     },
     [changeByItem]
   );
@@ -672,13 +675,7 @@ const Index = () => {
     const applyScroll = () => {
       const scrollY = Math.max(window.scrollY, 0);
 
-      if (!viewportMetrics.isDesktop) {
-        setIsMobileCollapsed((prev) => {
-          if (!prev && scrollY >= WINDOW_COLLAPSE_SCROLL) return true;
-          if (prev && scrollY <= WINDOW_EXPAND_SCROLL) return false;
-          return prev;
-        });
-      } else if (isTotal) {
+      if (viewportMetrics.isDesktop && isTotal) {
         if (!leftFitsViewport) {
           setIsLeftCollapsed(false);
         } else {
@@ -759,15 +756,14 @@ const Index = () => {
       });
     };
 
-    measureMetrics();
-    applyScroll();
+    scheduleMeasure();
 
     const observer = new ResizeObserver(scheduleMeasure);
     if (rightActionsInnerRef.current) {
       observer.observe(rightActionsInnerRef.current);
     }
-    if (rightYearsRowRef.current) {
-      observer.observe(rightYearsRowRef.current);
+    if (rightBarRef.current) {
+      observer.observe(rightBarRef.current);
     }
     if (mapStageRef.current) {
       observer.observe(mapStageRef.current);
@@ -795,9 +791,9 @@ const Index = () => {
     hasReturnBar,
   ]);
 
-  // Cache [data-stat-year] section offsets once on layout/resize so sidebar scroll
-  // runs zero querySelectorAll / getBoundingClientRect calls.
-  useLayoutEffect(() => {
+  // Cache [data-stat-year] section offsets asynchronously after layout so mount/switch
+  // avoids synchronous forced reflow and sidebar scroll runs zero DOM queries.
+  useEffect(() => {
     const container = yearScrollRegionRef.current;
     if (!container || isTotal || showLocationStat) {
       yearStatOffsetsRef.current = {
@@ -848,16 +844,16 @@ const Index = () => {
       yearStatOffsetsRef.current.items = items;
     };
 
-    const scheduleMeasure = () => {
+    const scheduleMeasure = (forceItems = false) => {
       if (rafId !== null) return;
       rafId = window.requestAnimationFrame(() => {
         rafId = null;
-        measureOffsets(false);
+        measureOffsets(forceItems);
       });
     };
 
-    measureOffsets(true);
-    const observer = new ResizeObserver(scheduleMeasure);
+    scheduleMeasure(true);
+    const observer = new ResizeObserver(() => scheduleMeasure(false));
     observer.observe(container);
     return () => {
       observer.disconnect();
@@ -1252,17 +1248,10 @@ const Index = () => {
 
   return (
     <Layout flushBottom hideHeader>
-      {/* Mobile collapsible fixed header + constant-height flow slot (only mounted on non-desktop) */}
+      {/* Mobile constant-height sticky header + naturally scrolling intro (zero collapse reflow/CLS) */}
       {!viewportMetrics.isDesktop && (
-        <div
-          ref={mobileHeaderSlotRef}
-          className={`${styles.mobileHeaderSlot} lg:hidden`}
-        >
-          <header
-            ref={mobileHeaderRef}
-            data-collapsed={isMobileCollapsed}
-            className={`${styles.mobileHeader} ${isMobileCollapsed ? styles.mobileHeaderCollapsed : ''}`}
-          >
+        <>
+          <header className={`${styles.mobileHeader} lg:hidden`}>
             <div className={styles.mobileTopGrid}>
               <div className={styles.mobileLogo}>
                 <Link to={siteUrl} className={styles.mobileLogoLink}>
@@ -1284,12 +1273,14 @@ const Index = () => {
                 <NavActions />
               </div>
             </div>
-            <div className={styles.mobileDesc}>{descriptionContent}</div>
             <div className={styles.mobileYearsRow}>
               <RunMapButtons changeYear={changeYear} selectedYear={year} />
             </div>
           </header>
-        </div>
+          <div className={`${styles.mobileDesc} lg:hidden`}>
+            {descriptionContent}
+          </div>
+        </>
       )}
 
       {/* Left 1/3 column */}
@@ -1383,36 +1374,38 @@ const Index = () => {
         )}
 
         <div ref={mapStageRef} className={styles.mapStage}>
-          <MapErrorBoundary
-            fallbackTitle={
-              labels.isChinese
-                ? '地图加载异常，其他数据不受影响'
-                : 'Map failed to load; activity data remains available'
-            }
-            retryLabel={labels.isChinese ? '重新加载地图' : 'Retry Map'}
-          >
-            <Suspense fallback={null}>
-              <RunMap
-                targetViewState={targetViewState}
-                cameraVersion={cameraVersion}
-                geoData={displayedGeoData}
-                allGeoData={allGeoData}
-                activeYearFilter={activeYearFilter}
-                visibleRunIds={visibleRunIds}
-                hasOutliers={hasMapOutliers}
-                isSingleRunMode={singleRunId !== null}
-                animationTrigger={animationTrigger}
-                onViewportSizeChange={handleMapViewportSizeChange}
-                onBigMapChange={handleBigMapChange}
-                onToggleScope={
-                  hasMapOutliers && singleRunId === null
-                    ? handleToggleMapScope
-                    : undefined
-                }
-                fitBoundsTitle={fitBoundsTitle}
-              />
-            </Suspense>
-          </MapErrorBoundary>
+          {shouldMountMap && (
+            <MapErrorBoundary
+              fallbackTitle={
+                labels.isChinese
+                  ? '地图加载异常，其他数据不受影响'
+                  : 'Map failed to load; activity data remains available'
+              }
+              retryLabel={labels.isChinese ? '重新加载地图' : 'Retry Map'}
+            >
+              <Suspense fallback={null}>
+                <RunMap
+                  targetViewState={targetViewState}
+                  cameraVersion={cameraVersion}
+                  geoData={displayedGeoData}
+                  allGeoData={allGeoData}
+                  activeYearFilter={activeYearFilter}
+                  visibleRunIds={visibleRunIds}
+                  hasOutliers={hasMapOutliers}
+                  isSingleRunMode={singleRunId !== null}
+                  animationTrigger={animationTrigger}
+                  onViewportSizeChange={handleMapViewportSizeChange}
+                  onBigMapChange={handleBigMapChange}
+                  onToggleScope={
+                    hasMapOutliers && singleRunId === null
+                      ? handleToggleMapScope
+                      : undefined
+                  }
+                  fitBoundsTitle={fitBoundsTitle}
+                />
+              </Suspense>
+            </MapErrorBoundary>
+          )}
           <MapTitleBar
             title={title}
             scopeToggleLabel={scopeToggleLabel}

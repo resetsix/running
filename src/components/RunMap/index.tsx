@@ -95,6 +95,16 @@ const getLoadedMapStyle = (
   }
 };
 
+const EMPTY_ANIMATED_RUN_DATA: FeatureCollection = {
+  type: 'FeatureCollection',
+  features: [],
+};
+
+const ROUTE_ANIMATION_CONFIG = {
+  targetFps: 30,
+  maxDuration: 4500,
+};
+
 const PRIVACY_EMPTY_STYLE = {
   version: 8 as const,
   sources: {},
@@ -225,6 +235,8 @@ const RunMap = ({
     () => getRuntimeSingleRunColor(),
     [themeChangeCounter]
   );
+  const latestSingleRunColorRef = useRef(singleRunColor);
+  latestSingleRunColorRef.current = singleRunColor;
 
   const mapStyle = useMemo(
     () =>
@@ -311,10 +323,63 @@ const RunMap = ({
     };
   }, [mapReady]);
 
-  // Single-run route animation state
-  const [animatedPoints, setAnimatedPoints] = useState<Coordinate[]>([]);
+  // Single-run route animation refs (imperative Mapbox source updates, zero React re-renders per frame)
   const routeAnimatorRef = useRef<RouteAnimator | null>(null);
   const lastRouteKeyRef = useRef<string | null>(null);
+  const latestAnimatedPointsRef = useRef<Coordinate[]>([]);
+  const lastSyncedAnimatedPointsRef = useRef<Coordinate[] | null>(null);
+  const lastSyncedAnimatedColorRef = useRef<string | null>(null);
+
+  const syncAnimatedRunSource = useCallback(
+    (map: MapInstance, force = false) => {
+      if (!isMapStyleReady(map)) return;
+      const source = map.getSource('animated-run') as
+        | { setData?: (_data: FeatureCollection) => void }
+        | undefined;
+      if (!source?.setData) return;
+
+      const points = latestAnimatedPointsRef.current;
+      const color = latestSingleRunColorRef.current;
+      if (
+        !force &&
+        lastSyncedAnimatedPointsRef.current === points &&
+        lastSyncedAnimatedColorRef.current === color
+      ) {
+        return;
+      }
+
+      lastSyncedAnimatedPointsRef.current = points;
+      lastSyncedAnimatedColorRef.current = color;
+      source.setData({
+        type: 'FeatureCollection',
+        features:
+          points.length > 0
+            ? [
+                {
+                  type: 'Feature',
+                  properties: { color },
+                  geometry: {
+                    type: 'LineString',
+                    coordinates: points,
+                  },
+                },
+              ]
+            : [],
+      });
+    },
+    []
+  );
+
+  const updateAnimatedPoints = useCallback(
+    (points: Coordinate[]) => {
+      latestAnimatedPointsRef.current = points;
+      const map = mapRef.current?.getMap();
+      if (map) {
+        syncAnimatedRunSource(map);
+      }
+    },
+    [syncAnimatedRunSource]
+  );
 
   const filterProvinces = useMemo(() => {
     const filtered = allProvinces.slice();
@@ -410,7 +475,8 @@ const RunMap = ({
   const { isSingleRun, startLon, startLat, endLon, endLat, isIndoorRun } =
     useMemo(() => {
       const points = lineCoordinates(geoData);
-      const isSingle = geoData.features.length === 1 && points.length > 0;
+      const isSingle =
+        isSingleRunMode && geoData.features.length === 1 && points.length > 0;
 
       let sLon = 0;
       let sLat = 0;
@@ -432,7 +498,7 @@ const RunMap = ({
         endLat: eLat,
         isIndoorRun: indoor,
       };
-    }, [geoData]);
+    }, [geoData, isSingleRunMode]);
 
   const dash = useMemo(
     () => (USE_DASH_LINE && !isSingleRun && !isBigMap ? [2, 2] : [2, 0]),
@@ -602,8 +668,12 @@ const RunMap = ({
       switchLayerVisibility(map, latestLightsRef.current);
       ensureMapboxLanguageControl(map);
       applyLayerOpacities(map);
+      syncAnimatedRunSource(map, true);
     };
-    const handleStyleData = () => applyLayerOpacities(map);
+    const handleStyleData = () => {
+      applyLayerOpacities(map);
+      syncAnimatedRunSource(map);
+    };
 
     if (isMapStyleReady(map)) {
       handleStyleLoad();
@@ -620,7 +690,15 @@ const RunMap = ({
     hideRoadLabels,
     switchLayerVisibility,
     ensureMapboxLanguageControl,
+    syncAnimatedRunSource,
   ]);
+
+  useEffect(() => {
+    const map = mapRef.current?.getMap();
+    if (map && latestAnimatedPointsRef.current.length > 0) {
+      syncAnimatedRunSource(map);
+    }
+  }, [singleRunColor, syncAnimatedRunSource]);
 
   const customOutdoorFilter = useMemo(
     (): any =>
@@ -644,23 +722,6 @@ const RunMap = ({
           ]
         : ['==', ['get', 'run_id'], '__none__'],
     [useCustomFilterLayer, visibleRunIds]
-  );
-
-  const animatedRunSourceData = useMemo(
-    () => ({
-      type: 'FeatureCollection' as const,
-      features: [
-        {
-          type: 'Feature' as const,
-          properties: { color: singleRunColor },
-          geometry: {
-            type: 'LineString' as const,
-            coordinates: animatedPoints,
-          },
-        },
-      ],
-    }),
-    [animatedPoints, singleRunColor]
   );
 
   const animatedRunPaint = useMemo(
@@ -755,18 +816,19 @@ const RunMap = ({
 
     routeAnimatorRef.current = new RouteAnimator(
       points,
-      setAnimatedPoints,
+      updateAnimatedPoints,
       () => {
         routeAnimatorRef.current = null;
-      }
+      },
+      ROUTE_ANIMATION_CONFIG
     );
 
     routeAnimatorRef.current.start();
-  }, [geoData, isSingleRun]);
+  }, [geoData, isSingleRun, updateAnimatedPoints]);
 
   useEffect(() => {
     if (!isSingleRun) {
-      setAnimatedPoints([]);
+      updateAnimatedPoints([]);
       lastRouteKeyRef.current = null;
       return;
     }
@@ -781,7 +843,7 @@ const RunMap = ({
         routeAnimatorRef.current.stop();
       }
     };
-  }, [geoData, isSingleRun, startRouteAnimation]);
+  }, [geoData, isSingleRun, startRouteAnimation, updateAnimatedPoints]);
 
   useEffect(() => {
     if (animationTrigger && animationTrigger > 0 && isSingleRun) {
@@ -807,6 +869,7 @@ const RunMap = ({
         scrollZoom={false}
         cooperativeGestures={isTouchDevice()}
         mapboxAccessToken={MAPBOX_TOKEN}
+        RTLTextPlugin=""
         maxTileCacheSize={256}
       >
         {mapError && (
@@ -875,8 +938,12 @@ const RunMap = ({
             filter={customIndoorFilter}
           />
         </Source>
-        {isSingleRun && animatedPoints.length > 0 && (
-          <Source id="animated-run" type="geojson" data={animatedRunSourceData}>
+        {isSingleRun && (
+          <Source
+            id="animated-run"
+            type="geojson"
+            data={EMPTY_ANIMATED_RUN_DATA}
+          >
             <Layer
               id="animated-run"
               type="line"

@@ -1,12 +1,4 @@
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import useActivities from '@/hooks/useActivities';
 import useLabels from '@/hooks/useLabels';
 import { TOTAL_FILTER_KEY } from '@/utils/const';
@@ -65,6 +57,7 @@ const RunMapButtons = ({
     [allYears]
   );
 
+  const toolbarRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLUListElement | null>(null);
   const itemRefs = useRef<Record<string, HTMLElement | null>>({});
   const hasMeasuredRef = useRef(false);
@@ -75,7 +68,7 @@ const RunMapButtons = ({
   } | null>(null);
 
   const syncIndicator = useCallback(
-    (animate: boolean) => {
+    (animate: boolean, scrollActiveIntoView = false) => {
       const listEl = listRef.current;
       const activeEl = itemRefs.current[selectedYear];
       if (!listEl || !activeEl) return;
@@ -87,30 +80,77 @@ const RunMapButtons = ({
       const targetRect = targetEl.getBoundingClientRect();
       if (targetRect.width <= 0) return;
 
-      setIndicator({
-        x: targetRect.left - listRect.left,
-        width: targetRect.width,
-        animate,
-      });
+      const nextX = targetRect.left - listRect.left;
+      const nextWidth = targetRect.width;
+
+      setIndicator((prev) =>
+        prev &&
+        Math.abs(prev.x - nextX) < 0.5 &&
+        Math.abs(prev.width - nextWidth) < 0.5
+          ? prev
+          : {
+              x: nextX,
+              width: nextWidth,
+              animate,
+            }
+      );
+
+      if (scrollActiveIntoView) {
+        const toolbarEl = toolbarRef.current;
+        if (toolbarEl && toolbarEl.scrollWidth > toolbarEl.clientWidth + 1) {
+          const toolbarRect = toolbarEl.getBoundingClientRect();
+          const activeRect = activeEl.getBoundingClientRect();
+          if (activeRect.right > toolbarRect.right) {
+            toolbarEl.scrollTo({
+              left:
+                toolbarEl.scrollLeft + (activeRect.right - toolbarRect.right),
+              behavior: 'smooth',
+            });
+          } else if (activeRect.left < toolbarRect.left) {
+            toolbarEl.scrollTo({
+              left: Math.max(
+                0,
+                toolbarEl.scrollLeft - (toolbarRect.left - activeRect.left)
+              ),
+              behavior: 'smooth',
+            });
+          }
+        }
+      }
     },
     [selectedYear]
   );
 
-  useLayoutEffect(() => {
-    syncIndicator(hasMeasuredRef.current);
-    hasMeasuredRef.current = true;
+  // Measure indicator asynchronously in rAF to avoid synchronous forced reflow during mount and pointerup.
+  useEffect(() => {
+    const animate = hasMeasuredRef.current;
+    const frame = window.requestAnimationFrame(() => {
+      syncIndicator(animate, animate);
+      hasMeasuredRef.current = true;
+    });
+    return () => window.cancelAnimationFrame(frame);
   }, [syncIndicator, labels.totalLabel]);
 
   useEffect(() => {
     const listEl = listRef.current;
     if (!listEl) return;
-    const observer = new ResizeObserver(() => syncIndicator(false));
+    let frame: number | null = null;
+    const observer = new ResizeObserver(() => {
+      if (frame !== null) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = null;
+        syncIndicator(false);
+      });
+    });
     observer.observe(listEl);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      if (frame !== null) window.cancelAnimationFrame(frame);
+    };
   }, [syncIndicator]);
 
   return (
-    <div className={styles.yearToolbar}>
+    <div ref={toolbarRef} className={styles.yearToolbar}>
       <ul ref={listRef} className={styles.buttons}>
         {yearsButtons.map((year) => {
           const isTotalTab = year === TOTAL_FILTER_KEY;
