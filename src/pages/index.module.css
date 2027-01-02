@@ -170,21 +170,28 @@
   min-width: 0;
 }
 
-/* Mobile collapsible sticky header */
+/* Mobile collapsible fixed header with constant-height flow slot */
+.mobileHeaderSlot {
+  width: 100%;
+  overflow-anchor: none;
+}
+
 .mobileHeader {
-  position: sticky;
+  position: fixed;
   top: 0;
+  left: 0;
+  right: 0;
   z-index: 30;
   background-color: var(--color-background);
-  padding: 1rem 0 0.5rem;
+  padding: 1rem 1rem 0.5rem;
   border-bottom: 1px solid transparent;
-  transition:
-    padding 360ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 360ms cubic-bezier(0.22, 1, 0.36, 1);
+  contain: layout style;
+  overflow-anchor: none;
+  transition: border-color 200ms ease;
 }
 
 .mobileHeaderCollapsed {
-  padding: 0.5rem 0 0.375rem;
+  padding: 0.5rem 1rem 0.375rem;
   border-bottom-color: color-mix(
     in srgb,
     var(--color-run-row-hover-background) 90%,
@@ -229,7 +236,7 @@
   object-fit: cover;
   transform-origin: left center;
   transform: scale(1);
-  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .mobileHeaderCollapsed .mobileLogoImg {

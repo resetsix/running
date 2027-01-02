@@ -8,9 +8,10 @@
     overflow: hidden;
   }
 
-  /* Ensure body doesn't require horizontal scrolling */
+  /* Ensure body doesn't require horizontal scrolling without breaking sticky */
   body {
     overflow-x: hidden;
+    overflow-x: clip;
     max-width: 100vw;
   }
 

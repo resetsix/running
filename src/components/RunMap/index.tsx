@@ -50,17 +50,49 @@ import { useMapTheme, useThemeChangeCounter } from '@/hooks/useTheme';
 import './mapbox.css';
 import styles from './style.module.css';
 
-// Map style data event interface
-interface MapStyleDataEvent {
-  dataType: string;
-}
-
 type MapStyleSource = {
   url?: string;
 };
 
 type MapStyleWithSources = {
   sources?: Record<string, MapStyleSource>;
+};
+
+type MapWithInternalStyle = MapInstance & {
+  style?: {
+    _loaded?: boolean;
+    stylesheet?: unknown;
+  };
+};
+
+type StyleLayerLike = {
+  id: string;
+  type?: string;
+  layout?: Record<string, unknown>;
+};
+
+const isMapStyleReady = (map: MapInstance): boolean => {
+  const style = (map as MapWithInternalStyle).style;
+  if (!style) return false;
+  if (typeof style._loaded === 'boolean') {
+    return style._loaded;
+  }
+  return map.isStyleLoaded();
+};
+
+const getLoadedMapStyle = (
+  map: MapInstance
+): ReturnType<MapInstance['getStyle']> | undefined => {
+  if (!isMapStyleReady(map)) return undefined;
+  const style = (map as MapWithInternalStyle).style;
+  if (style && style.stylesheet === undefined) {
+    return undefined;
+  }
+  try {
+    return map.getStyle();
+  } catch {
+    return undefined;
+  }
 };
 
 const PRIVACY_EMPTY_STYLE = {
@@ -165,7 +197,6 @@ const RunMap = ({
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapRef | null>(null);
   const boundMapRef = useRef<MapInstance | null>(null);
-  const styleInitializedRef = useRef(false);
   const hasAppliedInitialCameraRef = useRef(false);
   const initialViewStateRef = useRef<IViewState>({ ...targetViewState });
   const latestTargetViewStateRef = useRef<IViewState>(targetViewState);
@@ -177,6 +208,10 @@ const RunMap = ({
   );
 
   const [lights, setLights] = useState(PRIVACY_MODE ? false : LIGHTS_ON);
+  const latestLightsRef = useRef(lights);
+  latestLightsRef.current = lights;
+  const latestIsChineseRef = useRef(isChinese);
+  latestIsChineseRef.current = isChinese;
   const [mapGeoData, setMapGeoData] = useState<FeatureCollection | null>(null);
   const [isLoadingMapData, setIsLoadingMapData] = useState(false);
   const [mapError, setMapError] = useState<string | null>(null);
@@ -199,20 +234,50 @@ const RunMap = ({
     [currentMapTheme]
   );
 
-  // Auto-hide road labels on non-privacy map styles
-  useEffect(() => {
-    if (PRIVACY_MODE || !mapReady) return;
-    if (mapRef.current) {
-      const map = mapRef.current.getMap();
-      if (map && !ROAD_LABEL_DISPLAY) {
-        MAP_LAYER_LIST.forEach((layerId) => {
-          if (map.getLayer(layerId)) {
-            map.setLayoutProperty(layerId, 'visibility', 'none');
-          }
-        });
+  const hideRoadLabels = useCallback((map: MapInstance) => {
+    if (PRIVACY_MODE || ROAD_LABEL_DISPLAY || !isMapStyleReady(map)) return;
+    MAP_LAYER_LIST.forEach((layerId) => {
+      if (map.getLayer(layerId)) {
+        map.setLayoutProperty(layerId, 'visibility', 'none');
       }
+    });
+    const styleJson = getLoadedMapStyle(map);
+    const layers = (styleJson?.layers ?? []) as StyleLayerLike[];
+    layers
+      .filter(
+        (layer) =>
+          (layer.type === 'symbol' || layer.type === 'composite') &&
+          layer.layout?.['text-field'] != null
+      )
+      .forEach((layer) => {
+        if (map.getLayer(layer.id)) {
+          map.removeLayer(layer.id);
+        }
+      });
+  }, []);
+
+  const ensureMapboxLanguageControl = useCallback((map: MapInstance) => {
+    if (
+      !latestIsChineseRef.current ||
+      mapboxLanguageControlRef.current !== null ||
+      MAP_TILE_VENDOR !== 'mapbox'
+    ) {
+      return;
     }
-  }, [mapReady, lights]);
+
+    const styleJson = getLoadedMapStyle(map) as MapStyleWithSources | undefined;
+    if (!styleJson) return;
+
+    if (supportsMapboxLanguageStyle(styleJson)) {
+      const languageControl = new MapboxLanguage({
+        defaultLanguage: 'zh-Hans',
+      });
+      map.addControl(languageControl);
+      mapboxLanguageControlRef.current = languageControl;
+    } else if (import.meta.env.DEV && !hasWarnedMapboxLanguageRef.current) {
+      hasWarnedMapboxLanguageRef.current = true;
+    }
+  }, []);
 
   // Monitor map errors
   useEffect(() => {
@@ -266,10 +331,10 @@ const RunMap = ({
   const switchLayerVisibility = useCallback(
     (map: MapInstance, lightsOn: boolean) => {
       if (PRIVACY_MODE) return;
-      const styleJson = map.getStyle();
+      const styleJson = getLoadedMapStyle(map);
       if (!styleJson?.layers) return;
       styleJson.layers.forEach((it: { id: string }) => {
-        if (!isRouteLayerId(it.id)) {
+        if (!isRouteLayerId(it.id) && map.getLayer(it.id)) {
           map.setLayoutProperty(
             it.id,
             'visibility',
@@ -282,91 +347,47 @@ const RunMap = ({
   );
 
   useEffect(() => {
-    if (mapReady && mapRef.current) {
-      const map = mapRef.current.getMap();
-      const timer = window.setTimeout(() => {
-        try {
-          switchLayerVisibility(map, lights);
-        } catch (error) {
-          console.warn('Error switching layer visibility:', error);
-        }
-      }, 50);
-      return () => window.clearTimeout(timer);
-    }
-  }, [mapReady, lights, switchLayerVisibility]);
+    if (!mapReady || !mapRef.current) return;
+    const map = mapRef.current.getMap();
+    if (!map) return;
+    switchLayerVisibility(map, lights);
+    hideRoadLabels(map);
+  }, [mapReady, lights, switchLayerVisibility, hideRoadLabels]);
 
-  const mapRefCallback = useCallback(
-    (ref: MapRef | null) => {
-      mapRef.current = ref;
-      if (ref === null) {
+  useEffect(() => {
+    if (!mapReady || !isChinese || !mapRef.current) return;
+    const map = mapRef.current.getMap();
+    if (!map) return;
+    ensureMapboxLanguageControl(map);
+  }, [mapReady, isChinese, ensureMapboxLanguageControl]);
+
+  const mapRefCallback = useCallback((ref: MapRef | null) => {
+    mapRef.current = ref;
+    if (ref === null) {
+      if (boundMapRef.current !== null) {
         boundMapRef.current = null;
-        styleInitializedRef.current = false;
+        mapboxLanguageControlRef.current = null;
         setMapReady(false);
-        return;
       }
+      return;
+    }
 
-      const map = ref.getMap();
-      const isNewMap = map !== boundMapRef.current;
+    const map = ref.getMap();
+    if (map && map !== boundMapRef.current) {
+      boundMapRef.current = map;
+      mapboxLanguageControlRef.current = null;
+      setMapReady(true);
 
-      if (isNewMap && map) {
-        boundMapRef.current = map;
-        styleInitializedRef.current = false;
-        setMapReady(true);
-
-        if (!hasAppliedInitialCameraRef.current) {
-          hasAppliedInitialCameraRef.current = true;
-          const target = latestTargetViewStateRef.current;
-          map.jumpTo({
-            center: [target.longitude ?? 0, target.latitude ?? 0],
-            zoom: target.zoom ?? 3,
-          });
-        }
-
-        map.on('data', (event: MapStyleDataEvent) => {
-          if (event.dataType !== 'style' || styleInitializedRef.current) {
-            return;
-          }
-          if (!ROAD_LABEL_DISPLAY) {
-            const layers = map.getStyle().layers;
-            const labelLayerNames = layers
-              .filter(
-                (layer: any) =>
-                  (layer.type === 'symbol' || layer.type === 'composite') &&
-                  layer.layout.text_field !== null
-              )
-              .map((layer: any) => layer.id);
-            labelLayerNames.forEach((layerId: string) => {
-              map.removeLayer(layerId);
-            });
-          }
-          styleInitializedRef.current = true;
-          switchLayerVisibility(map, lights);
+      if (!hasAppliedInitialCameraRef.current) {
+        hasAppliedInitialCameraRef.current = true;
+        const target = latestTargetViewStateRef.current;
+        map.jumpTo({
+          center: [target.longitude ?? 0, target.latitude ?? 0],
+          zoom: target.zoom ?? 3,
         });
       }
-
-      if (map && isChinese && mapboxLanguageControlRef.current === null) {
-        if (
-          MAP_TILE_VENDOR === 'mapbox' &&
-          supportsMapboxLanguageStyle(
-            map.getStyle() as MapStyleWithSources | undefined
-          )
-        ) {
-          const languageControl = new MapboxLanguage({
-            defaultLanguage: 'zh-Hans',
-          });
-          map.addControl(languageControl);
-          mapboxLanguageControlRef.current = languageControl;
-        } else if (import.meta.env.DEV && !hasWarnedMapboxLanguageRef.current) {
-          hasWarnedMapboxLanguageRef.current = true;
-        }
-      }
-
-      if (map && styleInitializedRef.current) {
-        switchLayerVisibility(map, lights);
-      }
-    },
-    [isChinese, lights, switchLayerVisibility]
-  );
+    }
+  }, []);
 
   useEffect(() => {
     onBigMapChange?.(isBigMap);
@@ -488,7 +509,7 @@ const RunMap = ({
 
   const applyLayerOpacities = useCallback(
     (map: MapInstance) => {
-      if (!map.getStyle()) return;
+      if (!isMapStyleReady(map)) return;
       const {
         activeYearFilter: committedYear,
         useCustomFilterLayer: useCustom,
@@ -570,19 +591,36 @@ const RunMap = ({
     applyLayerOpacities,
   ]);
 
-  // Restore committed layer opacities whenever layers are added or style reloads (e.g. theme switch).
+  // Sync style-dependent state whenever the style finishes loading or layers are added.
   useEffect(() => {
     if (!mapReady || !mapRef.current) return;
     const map = mapRef.current.getMap();
     if (!map) return;
 
+    const handleStyleLoad = () => {
+      hideRoadLabels(map);
+      switchLayerVisibility(map, latestLightsRef.current);
+      ensureMapboxLanguageControl(map);
+      applyLayerOpacities(map);
+    };
     const handleStyleData = () => applyLayerOpacities(map);
-    applyLayerOpacities(map);
+
+    if (isMapStyleReady(map)) {
+      handleStyleLoad();
+    }
+    map.on('style.load', handleStyleLoad);
     map.on('styledata', handleStyleData);
     return () => {
+      map.off('style.load', handleStyleLoad);
       map.off('styledata', handleStyleData);
     };
-  }, [mapReady, applyLayerOpacities]);
+  }, [
+    mapReady,
+    applyLayerOpacities,
+    hideRoadLabels,
+    switchLayerVisibility,
+    ensureMapboxLanguageControl,
+  ]);
 
   const customOutdoorFilter = useMemo(
     (): any =>

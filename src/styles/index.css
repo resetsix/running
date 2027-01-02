@@ -228,8 +228,9 @@ hr {
     margin-bottom: 1rem;
   }
 
-  /* Ensure mobile layout doesn't require min-width */
+  /* Ensure mobile layout doesn't require min-width without breaking sticky */
   body {
     overflow-x: hidden;
+    overflow-x: clip;
   }
 }

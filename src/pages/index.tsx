@@ -17,6 +17,7 @@ import BackIcon from '@/components/BackIcon';
 import { NavActions } from '@/components/Header';
 import Layout from '@/components/Layout';
 import LocationStat from '@/components/LocationStat';
+import MapErrorBoundary from '@/components/RunMap/MapErrorBoundary';
 import MapTitleBar from '@/components/RunMap/MapTitleBar';
 import RunMapButtons from '@/components/RunMap/RunMapButtons';
 import RunTable from '@/components/RunTable';
@@ -103,6 +104,8 @@ const Index = () => {
 
   const runListRef = useRef<HTMLDivElement>(null);
   const mapStageRef = useRef<HTMLDivElement>(null);
+  const mobileHeaderSlotRef = useRef<HTMLDivElement>(null);
+  const mobileHeaderRef = useRef<HTMLElement>(null);
   const leftColumnRef = useRef<HTMLDivElement>(null);
   const rightBarRef = useRef<HTMLDivElement>(null);
   const rightActionsRowRef = useRef<HTMLDivElement>(null);
@@ -137,9 +140,16 @@ const Index = () => {
 
   useEffect(() => {
     const updateViewport = () => {
-      setViewportMetrics({
-        isDesktop: window.innerWidth >= 1024,
-        height: window.innerHeight,
+      const nextIsDesktop = window.innerWidth >= 1024;
+      const nextHeight = window.innerHeight;
+      setViewportMetrics((prev) => {
+        if (prev.isDesktop === nextIsDesktop) {
+          // Mobile browser toolbars fire resize during scroll; height is only used on desktop.
+          if (!nextIsDesktop || prev.height === nextHeight) {
+            return prev;
+          }
+        }
+        return { isDesktop: nextIsDesktop, height: nextHeight };
       });
     };
 
@@ -308,6 +318,32 @@ const Index = () => {
   const [isBigMap, setIsBigMap] = useState(() => (bounds.zoom ?? 0) <= 3);
   const isTotal = year === TOTAL_FILTER_KEY;
   const showLocationStat = isTotal || isBigMap;
+
+  // Keep the mobile header flow slot locked to the expanded header height so
+  // collapsing the fixed header causes zero document reflow and zero scroll-anchor oscillation.
+  useLayoutEffect(() => {
+    if (viewportMetrics.isDesktop || isMobileCollapsed) return;
+    const headerEl = mobileHeaderRef.current;
+    const slotEl = mobileHeaderSlotRef.current;
+    if (!headerEl || !slotEl) return;
+
+    const syncSlotHeight = () => {
+      const height = Math.ceil(headerEl.getBoundingClientRect().height);
+      if (height > 0) {
+        slotEl.style.height = `${height}px`;
+      }
+    };
+
+    syncSlotHeight();
+    const observer = new ResizeObserver(syncSlotHeight);
+    observer.observe(headerEl);
+    return () => observer.disconnect();
+  }, [
+    viewportMetrics.isDesktop,
+    isMobileCollapsed,
+    language,
+    showLocationStat,
+  ]);
 
   const [selectedGeoData, setSelectedGeoData] = useState<ReturnType<
     typeof geoJsonForRuns
@@ -1216,34 +1252,44 @@ const Index = () => {
 
   return (
     <Layout flushBottom hideHeader>
-      {/* Mobile collapsible sticky header (only mounted on non-desktop to avoid duplicate observers) */}
+      {/* Mobile collapsible fixed header + constant-height flow slot (only mounted on non-desktop) */}
       {!viewportMetrics.isDesktop && (
-        <header
-          data-collapsed={isMobileCollapsed}
-          className={`${styles.mobileHeader} ${isMobileCollapsed ? styles.mobileHeaderCollapsed : ''} lg:hidden`}
+        <div
+          ref={mobileHeaderSlotRef}
+          className={`${styles.mobileHeaderSlot} lg:hidden`}
         >
-          <div className={styles.mobileTopGrid}>
-            <div className={styles.mobileLogo}>
-              <Link to={siteUrl} className={styles.mobileLogoLink}>
-                <picture>
-                  <img className={styles.mobileLogoImg} alt="logo" src={logo} />
-                </picture>
-              </Link>
+          <header
+            ref={mobileHeaderRef}
+            data-collapsed={isMobileCollapsed}
+            className={`${styles.mobileHeader} ${isMobileCollapsed ? styles.mobileHeaderCollapsed : ''}`}
+          >
+            <div className={styles.mobileTopGrid}>
+              <div className={styles.mobileLogo}>
+                <Link to={siteUrl} className={styles.mobileLogoLink}>
+                  <picture>
+                    <img
+                      className={styles.mobileLogoImg}
+                      alt="logo"
+                      src={logo}
+                    />
+                  </picture>
+                </Link>
+              </div>
+              <h1 className={styles.mobileTitle}>
+                <Link to={siteUrl} className={styles.leftBrandTitleLink}>
+                  {siteTitle}
+                </Link>
+              </h1>
+              <div className={styles.mobileActions}>
+                <NavActions />
+              </div>
             </div>
-            <h1 className={styles.mobileTitle}>
-              <Link to={siteUrl} className={styles.leftBrandTitleLink}>
-                {siteTitle}
-              </Link>
-            </h1>
-            <div className={styles.mobileActions}>
-              <NavActions />
+            <div className={styles.mobileDesc}>{descriptionContent}</div>
+            <div className={styles.mobileYearsRow}>
+              <RunMapButtons changeYear={changeYear} selectedYear={year} />
             </div>
-          </div>
-          <div className={styles.mobileDesc}>{descriptionContent}</div>
-          <div className={styles.mobileYearsRow}>
-            <RunMapButtons changeYear={changeYear} selectedYear={year} />
-          </div>
-        </header>
+          </header>
+        </div>
       )}
 
       {/* Left 1/3 column */}
@@ -1337,27 +1383,36 @@ const Index = () => {
         )}
 
         <div ref={mapStageRef} className={styles.mapStage}>
-          <Suspense fallback={null}>
-            <RunMap
-              targetViewState={targetViewState}
-              cameraVersion={cameraVersion}
-              geoData={displayedGeoData}
-              allGeoData={allGeoData}
-              activeYearFilter={activeYearFilter}
-              visibleRunIds={visibleRunIds}
-              hasOutliers={hasMapOutliers}
-              isSingleRunMode={singleRunId !== null}
-              animationTrigger={animationTrigger}
-              onViewportSizeChange={handleMapViewportSizeChange}
-              onBigMapChange={handleBigMapChange}
-              onToggleScope={
-                hasMapOutliers && singleRunId === null
-                  ? handleToggleMapScope
-                  : undefined
-              }
-              fitBoundsTitle={fitBoundsTitle}
-            />
-          </Suspense>
+          <MapErrorBoundary
+            fallbackTitle={
+              labels.isChinese
+                ? '地图加载异常，其他数据不受影响'
+                : 'Map failed to load; activity data remains available'
+            }
+            retryLabel={labels.isChinese ? '重新加载地图' : 'Retry Map'}
+          >
+            <Suspense fallback={null}>
+              <RunMap
+                targetViewState={targetViewState}
+                cameraVersion={cameraVersion}
+                geoData={displayedGeoData}
+                allGeoData={allGeoData}
+                activeYearFilter={activeYearFilter}
+                visibleRunIds={visibleRunIds}
+                hasOutliers={hasMapOutliers}
+                isSingleRunMode={singleRunId !== null}
+                animationTrigger={animationTrigger}
+                onViewportSizeChange={handleMapViewportSizeChange}
+                onBigMapChange={handleBigMapChange}
+                onToggleScope={
+                  hasMapOutliers && singleRunId === null
+                    ? handleToggleMapScope
+                    : undefined
+                }
+                fitBoundsTitle={fitBoundsTitle}
+              />
+            </Suspense>
+          </MapErrorBoundary>
           <MapTitleBar
             title={title}
             scopeToggleLabel={scopeToggleLabel}
